@@ -1,0 +1,46 @@
+{
+  "name": "pixel-forge",
+  "version": "1.1.0",
+  "description": "Generate and verify 16×16–64×64 Minecraft-style pixel item packs from 3×3 grid references with configurable image model providers.",
+  "author": {
+    "name": "Pixel Forge"
+  },
+  "license": "MIT",
+  "keywords": [
+    "pixel-art",
+    "minecraft",
+    "seedream",
+    "openai",
+    "gemini",
+    "stability",
+    "replicate",
+    "sprite-sheet",
+    "game-assets",
+    "ark"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Pixel Forge",
+    "shortDescription": "Generate 16×16–64×64 sprites from 3×3 grids",
+    "longDescription": "Generate cost-efficient 3×3 reference sheets through configurable image model providers, crop them with deterministic Python processing, and verify transparent 16×16–64×64 PNG game assets with atlas, manifest, and offline catalog.",
+    "developerName": "Pixel Forge",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Generate an 18-item 16×16–64×64 Minecraft magic pack from two 3×3 grids.",
+      "Process existing 3×3 sprite grids into verified transparent PNG assets.",
+      "Create a custom pixel item pack from a project grid plan."
+    ],
+    "brandColor": "#5BC1B3",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/logo.png",
+    "screenshots": [
+      "./assets/preview.png"
+    ]
+  }
+}
+

@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "default_provider": "openai",
+  "providers": {
+    "openai": {
+      "type": "openai_images",
+      "endpoint": "https://api.openai.com/v1/images/generations",
+      "model": "gpt-image-1",
+      "api_key_env": "OPENAI_API_KEY",
+      "api_key_header": "Authorization",
+      "api_key_prefix": "Bearer ",
+      "size_param": "size",
+      "size": "1024x1024",
+      "body": {
+        "background": "transparent",
+        "output_format": "png",
+        "quality": "high"
+      }
+    }
+  }
+}
+

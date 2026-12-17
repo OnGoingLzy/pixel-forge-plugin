@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pixel-forge-agent-plugin"
+version = "1.1.0"
+description = "Codex 插件：用 Seedream 3×3 九宫格参考图批量生成 16×16 像素素材"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "Pillow>=10.0,<12",
+    "numpy>=1.26,<3",
+    "requests>=2.31,<3",
+]
+
+[project.scripts]
+pixel-forge-agent = "pixel_forge.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pixel_forge*"]
+

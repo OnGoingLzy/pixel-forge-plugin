@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "sheets": [
+    {
+      "id": "celestial_traveler",
+      "name": "星旅奇物九宫格",
+      "english_name": "Celestial Traveler Grid",
+      "description": "以星象、风与月华为主题的 Minecraft 奇幻物品。",
+      "prompt": "生成一张正方形3列×3行九宫格游戏素材表，纯透明背景，九个格子完全等大，格与格之间留宽透明间隔，每格只放一个独立物品并居中，物品不跨格。全部是Minecraft风格奇幻星象魔法物品，64×64像素点阵放大，清晰方块像素，粗深色外轮廓，有限色板，无文字无数字无水印无投影。第一行：日轮弯刀、风行长矛、月华法杖；第二行：旅者尖帽、星纹斗篷、玻璃圆盾；第三行：星光药水、寻路罗盘、月影卷轴。",
+      "outline_hex": "#1b1c2b",
+      "palette_colors": 12,
+      "margin_ratio": 0.1,
+      "add_outline": true,
+      "final_size": 64,
+      "items": [
+        {
+          "id": "sunwheel_blade",
+          "name": "日轮弯刀",
+          "english_name": "Sunwheel Blade",
+          "category": "weapons",
+          "archetype": "sword",
+          "subject": "日轮弯刀",
+          "tags": ["魔法", "武器"],
+          "cell_index": 0
+        },
+        {
+          "id": "wind_spear",
+          "name": "风行长矛",
+          "english_name": "Windrunner Spear",
+          "category": "weapons",
+          "archetype": "spear",
+          "subject": "风行长矛",
+          "tags": ["魔法", "长矛"],
+          "cell_index": 1
+        },
+        {
+          "id": "moon_staff",
+          "name": "月华法杖",
+          "english_name": "Moonlit Staff",
+          "category": "weapons",
+          "archetype": "staff",
+          "subject": "月华法杖",
+          "tags": ["魔法", "法杖"],
+          "cell_index": 2
+        },
+        {
+          "id": "traveler_hat",
+          "name": "旅者尖帽",
+          "english_name": "Traveler Hat",
+          "category": "equipment",
+          "archetype": "helmet",
+          "subject": "旅者尖帽",
+          "tags": ["魔法", "头部"],
+          "cell_index": 3
+        },
+        {
+          "id": "star_cloak",
+          "name": "星纹斗篷",
+          "english_name": "Starwoven Cloak",
+          "category": "equipment",
+          "archetype": "cloak",
+          "subject": "星纹斗篷",
+          "tags": ["魔法", "披风"],
+          "cell_index": 4
+        },
+        {
+          "id": "glass_shield",
+          "name": "玻璃圆盾",
+          "english_name": "Glass Buckler",
+          "category": "equipment",
+          "archetype": "shield",
+          "subject": "玻璃圆盾",
+          "tags": ["魔法", "副手"],
+          "cell_index": 5
+        },
+        {
+          "id": "starlight_potion",
+          "name": "星光药水",
+          "english_name": "Starlight Potion",
+          "category": "items",
+          "archetype": "potion",
+          "subject": "星光药水",
+          "tags": ["魔法", "药水"],
+          "cell_index": 6
+        },
+        {
+          "id": "wayfinder_compass",
+          "name": "寻路罗盘",
+          "english_name": "Wayfinder Compass",
+          "category": "items",
+          "archetype": "compass",
+          "subject": "寻路罗盘",
+          "tags": ["魔法", "罗盘"],
+          "cell_index": 7
+        },
+        {
+          "id": "moon_scroll",
+          "name": "月影卷轴",
+          "english_name": "Moonveil Scroll",
+          "category": "items",
+          "archetype": "scroll",
+          "subject": "月影卷轴",
+          "tags": ["魔法", "卷轴"],
+          "cell_index": 8
+        }
+      ]
+    }
+  ]
+}
+
