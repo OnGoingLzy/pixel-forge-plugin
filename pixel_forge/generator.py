@@ -238,10 +238,17 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _prepare_output_directory(out_dir: Path, force: bool) -> None:
+def _validate_output_directory_path(out_dir: Path) -> Path:
+    """校验输出路径不是磁盘根目录或过于宽泛的目录。"""
+
     resolved = out_dir.resolve()
     if resolved == Path(resolved.anchor) or len(resolved.parts) < 3:
         raise ValueError(f"拒绝写入过于靠近磁盘根目录的路径：{resolved}")
+    return resolved
+
+
+def _prepare_output_directory(out_dir: Path, force: bool) -> None:
+    _validate_output_directory_path(out_dir)
     if out_dir.exists():
         if not force:
             raise FileExistsError(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -173,7 +174,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     grid_process = subparsers.add_parser(
         "grid-process",
-        help="把已有 3×3 九宫格按计划裁切为 16×16 至 64×64 素材",
+        help="把已有 3×3 九宫格增量更新到项目级统一素材库",
     )
     grid_process.add_argument(
         "--refs-dir",
@@ -193,12 +194,17 @@ def _build_parser() -> argparse.ArgumentParser:
     grid_process.add_argument(
         "--force",
         action="store_true",
-        help="输出目录已存在时覆盖",
+        help="兼容旧命令：重建当前计划涉及的九宫格，但保留库内其他素材",
+    )
+    grid_process.add_argument(
+        "--reset",
+        action="store_true",
+        help="清空目标素材库后仅生成当前计划；明确需要独立/全新素材库时使用",
     )
 
     grid_build = subparsers.add_parser(
         "grid-build",
-        help="生成缺失九宫格并构建 16×16 至 64×64 像素素材包",
+        help="生成缺失九宫格并增量更新项目级统一素材库",
     )
     grid_build.add_argument(
         "--refs-dir",
@@ -229,7 +235,12 @@ def _build_parser() -> argparse.ArgumentParser:
     grid_build.add_argument(
         "--force",
         action="store_true",
-        help="输出目录已存在时覆盖",
+        help="兼容旧命令：重建当前计划涉及的九宫格，但保留库内其他素材",
+    )
+    grid_build.add_argument(
+        "--reset",
+        action="store_true",
+        help="清空目标素材库后仅生成当前计划；明确需要独立/全新素材库时使用",
     )
     grid_build.add_argument(
         "--provider",
@@ -442,6 +453,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.out,
                 sheets=sheets,
                 force=args.force,
+                reset=args.reset,
             )
         except (
             ArkAPIError,
@@ -460,6 +472,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"九宫格参考图 {manifest['totals']['references']} 张。"
         )
         print(f"输出目录：{output.resolve()}")
+        print(
+            "素材库模式："
+            + (
+                "已按 --reset 仅保留当前计划"
+                if args.reset
+                else "统一素材库（本次计划已增量更新，其他九宫格素材保留）"
+            )
+        )
         print(f"九宫格参考总览：{(output / 'references' / 'contact-sheet.png').resolve()}")
         print(f"成品总览图：{(output / 'contact-sheet.png').resolve()}")
         print(f"离线浏览器：{(output / 'catalog.html').resolve()}")
@@ -518,7 +538,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         if (output / "manifest.json").is_file():
             result = verify_pack(output)
             if result.ok:
-                print(f"输出目录校验通过：{result.asset_count} 件素材。")
+                manifest = json.loads(
+                    (output / "manifest.json").read_text(encoding="utf-8")
+                )
+                references = manifest.get("totals", {}).get("references")
+                print(
+                    f"统一素材库校验通过：{result.asset_count} 件素材"
+                    + (
+                        f"，{references} 张九宫格。"
+                        if isinstance(references, int)
+                        else "。"
+                    )
+                )
             else:
                 print(f"输出目录校验失败：{len(result.errors)} 个问题。")
         else:

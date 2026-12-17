@@ -9,6 +9,7 @@
 - 同时兼容原生透明 RGBA 与不透明纯色背景。
 - 固定三等分裁切，随后执行主体裁切、连通域过滤、有限色量化和目标尺寸 RGBA 输出。
 - 自动生成图集、总览图、离线浏览器、`manifest.json` 和参考图哈希记录。
+- 同一项目默认维护一个统一素材库：多次执行不同计划会增量合并素材，并重建同一个 `catalog.html`。
 - 支持项目级 `grid-plan.json`，自定义主题不需要修改插件安装目录。
 - 默认复用已有参考图，避免重复调用生图接口。
 - 支持 OpenAI Images 兼容接口、Gemini、Stability AI、Replicate 及任意兼容网关。
@@ -73,21 +74,53 @@ python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
 
 python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
   grid-build `
-  --refs-dir references/seedream-grid `
-  --out dist/grid-pixel-assets `
-  --workers 2 `
-  --force
+  --plan .\grid-plan-a.json `
+  --workers 2
 
+# 无需切换输出目录；第二个计划会增量合并，并保留第一套素材
 python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
-  grid-process `
-  --plan .\pixel-forge-plugin\examples\grid-plan.example.json `
-  --refs-dir references/custom-grids `
-  --out dist/custom-pixel-assets `
-  --force
+  grid-build `
+  --plan .\grid-plan-b.json `
+  --workers 2
 
 python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
   verify dist/grid-pixel-assets
 ```
+
+## 项目级统一素材库
+
+默认情况下，同一项目只使用一套共享存储和一个离线分类浏览器：
+
+```text
+<项目>/
+├─ references/seedream-grid/       # 所有九宫格参考图与元数据
+└─ dist/grid-pixel-assets/
+   ├─ sprites/                     # 所有分类素材
+   ├─ references/grids/            # 已入库参考图
+   ├─ sheets/                      # 分类图集与总图集
+   ├─ catalog.html                 # 唯一离线分类浏览器
+   ├─ contact-sheet.png            # 全部成品总览
+   └─ manifest.json                # 统一库清单
+```
+
+- 每次 `grid-process` 或 `grid-build` 默认按九宫格 ID 增量更新；不必再传 `--out` 或 `--force`。
+- 新九宫格 ID 会追加到现有素材库；整库的分类图集、总览图、`catalog.html` 和清单会自动重建。
+- 同一九宫格 ID 再次处理时，只替换该九宫格对应的 9 件素材，其他九宫格继续保留。
+- 不同九宫格出现重复素材 ID 时会在写入前报错，已有素材库保持不变。
+- 已有参考图的提示词与当前计划不一致时会拒绝复用，避免统一参考图目录中的同名文件串图。
+- 输出先在暂存目录完整构建并通过校验，再替换当前统一库；中途失败不会破坏旧库。
+
+只有明确需要隔离素材时，才使用不同的路径：
+
+```powershell
+python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
+  grid-process `
+  --plan .\isolated-plan.json `
+  --refs-dir references/isolated-grids `
+  --out dist/isolated-pixel-assets
+```
+
+`grid-process --reset` / `grid-build --reset` 会明确清空目标输出库并只生成当前计划；日常追加素材不需要使用它。
 
 ## API Key 和模型配置位置
 
@@ -121,8 +154,7 @@ python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
 ```powershell
 $env:OPENAI_API_KEY = "<OpenAI API Key>"
 python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
-  grid-build --provider openai --refs-dir references/custom-grids `
-  --out dist/custom-pixels --force
+  grid-build --provider openai --plan .\grid-plan.json
 ```
 
 项目级 `.pixel-forge/config.json` 示例：

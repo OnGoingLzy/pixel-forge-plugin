@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import tempfile
+import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -12,13 +14,14 @@ from typing import Any, Callable
 
 from PIL import Image, ImageDraw
 
-from .catalog import CATEGORY_LABELS
+from .catalog import CATEGORY_LABELS, AssetSpec
 from .generator import (
     MAX_SIZE,
     MIN_SIZE,
-    _prepare_output_directory,
     _sha256_file,
+    _validate_output_directory_path,
     inspect_image,
+    verify_pack,
 )
 from .grid_catalog import (
     GRID_CELL_COUNT,
@@ -57,6 +60,28 @@ class GridReferenceArtifact:
     background_mode: str
 
 
+@dataclass(frozen=True)
+class _ReferencePreviewRecord:
+    """参考图总览所需的统一记录，可来自新生成或已有素材库。"""
+
+    id: str
+    name: str
+    image_path: Path
+    width: Any
+    height: Any
+    background_mode: str
+
+
+@dataclass(frozen=True)
+class _GridRenderedAsset:
+    """供图集、总览图和浏览器复用的最小素材视图。"""
+
+    spec: AssetSpec
+    image: Image.Image
+    logical_width: int
+    logical_height: int
+
+
 def grid_reference_path(refs_dir: str | Path, sheet: GridSheetSpec) -> Path:
     return Path(refs_dir) / f"{sheet.id}.png"
 
@@ -76,6 +101,18 @@ def _load_artifact(
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"无法读取九宫格元数据：{metadata_path}：{exc}") from exc
+    if not isinstance(metadata, dict):
+        raise ValueError(f"九宫格元数据顶层不是对象：{metadata_path}")
+    recorded_prompt = metadata.get("prompt")
+    if (
+        isinstance(recorded_prompt, str)
+        and recorded_prompt.strip() != sheet.prompt.strip()
+    ):
+        raise ValueError(
+            f"九宫格 {sheet.id} 的已有元数据提示词与当前计划不一致：{metadata_path}。"
+            "统一参考图目录中请使用新的九宫格 ID；确认覆盖时使用 --refresh，"
+            "需要隔离时指定不同的 --refs-dir。"
+        )
     try:
         with Image.open(image_path) as image:
             image.verify()
@@ -223,18 +260,19 @@ def _draw_checker(
 
 def build_grid_reference_preview(
     destination: Path,
-    artifacts: list[GridReferenceArtifact],
+    artifacts: list[_ReferencePreviewRecord],
 ) -> None:
-    """生成两张 1K 九宫格的并排人工验收图。"""
+    """生成统一素材库中全部 1K 九宫格的并排人工验收图。"""
 
     margin = 40
     gap = 24
     card_width = 560
     preview_height = 560
     card_height = 650
-    columns = 2
-    width = margin * 2 + columns * card_width + gap
-    height = 118 + card_height + margin
+    columns = min(2, max(1, len(artifacts)))
+    rows = max(1, (len(artifacts) + columns - 1) // columns)
+    width = margin * 2 + columns * card_width + (columns - 1) * gap
+    height = 118 + rows * card_height + max(0, rows - 1) * gap + margin
     canvas = Image.new("RGB", (width, height), CONTACT_BG)
     draw = ImageDraw.Draw(canvas)
     title_font = _load_font(28, bold=True)
@@ -251,8 +289,10 @@ def build_grid_reference_preview(
         font=subtitle_font,
     )
     for index, artifact in enumerate(artifacts):
-        left = margin + index * (card_width + gap)
-        top = 118
+        column = index % columns
+        row = index // columns
+        left = margin + column * (card_width + gap)
+        top = 118 + row * (card_height + gap)
         right = left + card_width
         bottom = top + card_height
         draw.rounded_rectangle(
@@ -269,11 +309,10 @@ def build_grid_reference_preview(
             image = opened.convert("RGBA")
         image = image.resize((preview_height - 20, preview_height - 20), Image.Resampling.LANCZOS)
         canvas.paste(image, (left + 10, top + 10), image)
-        draw.text((left + 14, top + preview_height + 16), artifact.sheet.name, fill=CONTACT_TEXT, font=name_font)
-        image_meta = artifact.metadata.get("image", {})
+        draw.text((left + 14, top + preview_height + 16), artifact.name, fill=CONTACT_TEXT, font=name_font)
         meta = (
-            f"{image_meta.get('width', '?')}×{image_meta.get('height', '?')}  "
-            f"{artifact.sheet.id}  3 列 × 3 行"
+            f"{artifact.width or '?'}×{artifact.height or '?'}  "
+            f"{artifact.id}  3 列 × 3 行"
         )
         draw.text((left + 14, top + preview_height + 46), meta, fill=CONTACT_MUTED, font=meta_font)
         background_note = (
@@ -285,15 +324,150 @@ def build_grid_reference_preview(
     canvas.save(destination, format="PNG", optimize=True)
 
 
+_GRID_PACK_MODE = "model-3x3-grid-to-pixel-pack"
+
+
+def _safe_pack_path(root: Path, relative: str) -> Path:
+    """解析清单中的相对路径，并拒绝越出素材包目录的路径。"""
+
+    if not isinstance(relative, str) or not relative.strip():
+        raise ValueError("素材清单包含空文件路径")
+    resolved_root = root.resolve()
+    candidate = (root / relative).resolve()
+    if candidate != resolved_root and resolved_root not in candidate.parents:
+        raise ValueError(f"素材清单包含越界路径：{relative}")
+    return candidate
+
+
+def _load_existing_grid_library(output: Path) -> dict[str, Any] | None:
+    if not output.exists():
+        return None
+    if not output.is_dir():
+        raise ValueError(f"输出路径不是目录：{output}")
+    if not any(output.iterdir()):
+        return None
+    result = verify_pack(output)
+    if not result.ok:
+        details = "\n".join(f"- {error}" for error in result.errors[:8])
+        raise ValueError(
+            f"已有素材库未通过校验：{output}\n{details}\n"
+            "请先修复、指定新的 --out，或明确使用 --reset 重新建立素材库。"
+        )
+    manifest_path = output / "manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"无法读取已有素材库清单：{manifest_path}：{exc}") from exc
+    mode = manifest.get("generator", {}).get("mode")
+    if mode != _GRID_PACK_MODE:
+        raise ValueError(
+            f"已有输出不是九宫格统一素材库（mode={mode!r}）：{output}。"
+            "请指定其他 --out，或使用 --reset 重新建立。"
+        )
+    return manifest
+
+
+def _commit_staged_output(staging: Path, output: Path) -> None:
+    """用完整构建好的暂存目录替换目标库，失败时恢复旧库。"""
+
+    backup: Path | None = None
+    if output.exists():
+        backup = output.parent / f".{output.name}.backup-{uuid.uuid4().hex}"
+        output.replace(backup)
+    try:
+        staging.replace(output)
+    except Exception:
+        if backup is not None and backup.exists() and not output.exists():
+            backup.replace(output)
+        raise
+    else:
+        if backup is not None and backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+
+
+def _unlink_pack_file(root: Path, record: dict[str, Any], key: str) -> None:
+    relative = record.get(key)
+    if isinstance(relative, str) and relative:
+        target = _safe_pack_path(root, relative)
+        if target.is_file():
+            target.unlink()
+
+
+def _existing_rendered_asset(output: Path, record: dict[str, Any]) -> _GridRenderedAsset:
+    relative = record.get("file")
+    if not isinstance(relative, str) or not relative:
+        raise ValueError(f"已有素材缺少文件路径：{record.get('id', '未知素材')}")
+    path = _safe_pack_path(output, relative)
+    with Image.open(path) as opened:
+        image = opened.convert("RGBA").copy()
+    spec = AssetSpec(
+        id=str(record["id"]),
+        name=str(record.get("name") or record["id"]),
+        english_name=str(record.get("english_name") or record["id"]),
+        category=str(record["category"]),
+        archetype=str(record.get("archetype") or "grid"),
+        theme=str(record.get("theme") or "grid"),
+        scale=max(1, int(record.get("scale") or 1)),
+        description=str(record.get("description") or ""),
+        tags=tuple(str(tag) for tag in record.get("tags") or ()),
+        sparkles=max(0, int(record.get("sparkles") or 0)),
+    )
+    return _GridRenderedAsset(
+        spec=spec,
+        image=image,
+        logical_width=int(record.get("logical_width") or image.width),
+        logical_height=int(record.get("logical_height") or image.height),
+    )
+
+
+def _reference_preview_from_manifest(
+    output: Path,
+    record: dict[str, Any],
+) -> _ReferencePreviewRecord:
+    relative = record.get("file")
+    if not isinstance(relative, str) or not relative:
+        raise ValueError(f"已有参考图缺少文件路径：{record.get('id', '未知九宫格')}")
+    return _ReferencePreviewRecord(
+        id=str(record["id"]),
+        name=str(record.get("name") or record["id"]),
+        image_path=_safe_pack_path(output, relative),
+        width=record.get("width"),
+        height=record.get("height"),
+        background_mode=str(record.get("background_mode") or "alpha"),
+    )
+
+
+def _reference_preview_from_artifact(
+    artifact: GridReferenceArtifact,
+    copied_image: Path,
+) -> _ReferencePreviewRecord:
+    image_meta = artifact.metadata.get("image", {})
+    return _ReferencePreviewRecord(
+        id=artifact.sheet.id,
+        name=artifact.sheet.name,
+        image_path=copied_image,
+        width=image_meta.get("width"),
+        height=image_meta.get("height"),
+        background_mode=artifact.background_mode,
+    )
+
+
 def build_grid_pack(
     refs_dir: str | Path,
     out_dir: str | Path,
     *,
     sheets: tuple[GridSheetSpec, ...] | None = None,
     force: bool = False,
+    reset: bool = False,
 ) -> dict[str, Any]:
-    """将九宫格参考图裁切处理为计划指定尺寸的像素素材。"""
+    """增量更新项目级统一九宫格素材库并重建唯一的离线浏览器。
 
+    同一 sheet ID 会替换它原有的 9 件素材，其他 sheet 保持不动。显式设置
+    ``reset=True`` 才会清空目标库后仅生成当前计划；``force`` 为旧版参数兼容保留，
+    在统一库模式下不再删除无关素材。
+    """
+
+    _ = force
     all_sheets = sheets or GRID_SHEETS
     validate_grid_sheets(all_sheets)
     reference_root = Path(refs_dir)
@@ -311,226 +485,355 @@ def build_grid_pack(
         )
 
     output = Path(out_dir)
-    _prepare_output_directory(output, force)
-    sprites_dir = output / "sprites"
-    references_out = output / "references"
-    grids_out = references_out / "grids"
-    grids_out.mkdir(parents=True, exist_ok=True)
+    _validate_output_directory_path(output)
+    existing_manifest = None if reset else _load_existing_grid_library(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(
+        tempfile.mkdtemp(
+            prefix=f".{output.name}.staging-",
+            dir=output.parent,
+        )
+    )
+    try:
+        if existing_manifest is not None:
+            shutil.copytree(output, staging, dirs_exist_ok=True)
 
-    processed_assets: list[ProcessedGridAsset] = []
-    asset_records: list[dict[str, Any]] = []
-    sheet_records: list[dict[str, Any]] = []
-    copied_artifacts: list[GridReferenceArtifact] = []
-    by_category: Counter[str] = Counter()
+        existing_assets: list[dict[str, Any]] = []
+        existing_refs: list[dict[str, Any]] = []
+        if existing_manifest is not None:
+            raw_assets = existing_manifest.get("assets")
+            raw_refs = existing_manifest.get("source", {}).get("references")
+            if not isinstance(raw_assets, list) or not isinstance(raw_refs, list):
+                raise ValueError("已有统一素材库清单缺少 assets 或 references 数组")
+            existing_assets = raw_assets
+            existing_refs = raw_refs
 
-    for artifact in source_artifacts:
-        sheet = artifact.sheet
-        copied_image = grids_out / artifact.image_path.name
-        copied_metadata = grids_out / artifact.metadata_path.name
-        shutil.copy2(artifact.image_path, copied_image)
-        shutil.copy2(artifact.metadata_path, copied_metadata)
-        copied_artifacts.append(
-            GridReferenceArtifact(
-                sheet=sheet,
-                image_path=copied_image,
-                metadata_path=copied_metadata,
-                metadata=artifact.metadata,
-                generated=artifact.generated,
-                background_mode=artifact.background_mode,
+        selected_sheet_ids = {sheet.id for sheet in all_sheets}
+        existing_sheet_by_asset: dict[str, str] = {}
+        for record in existing_assets:
+            grid = record.get("grid")
+            sheet_id = grid.get("sheet_id") if isinstance(grid, dict) else None
+            if not isinstance(sheet_id, str) or not sheet_id:
+                raise ValueError(
+                    f"已有素材缺少九宫格来源：{record.get('id', '未知素材')}"
+                )
+            existing_sheet_by_asset[str(record.get("id"))] = sheet_id
+
+        preserved_assets = [
+            record
+            for record in existing_assets
+            if existing_sheet_by_asset[str(record.get("id"))] not in selected_sheet_ids
+        ]
+        preserved_refs = [
+            record
+            for record in existing_refs
+            if record.get("id") not in selected_sheet_ids
+        ]
+        preserved_item_ids = {str(record.get("id")) for record in preserved_assets}
+        incoming_item_ids = {
+            item.id for sheet in all_sheets for item in sheet.items
+        }
+        collisions = sorted(preserved_item_ids & incoming_item_ids)
+        if collisions:
+            raise ValueError(
+                "统一素材库中存在重复素材 ID："
+                + ", ".join(collisions)
+                + "。请使用唯一 ID，或明确指定独立 --out / 使用 --reset。"
             )
-        )
-        rel_image = copied_image.relative_to(output).as_posix()
-        rel_metadata = copied_metadata.relative_to(output).as_posix()
-        image_meta = artifact.metadata.get("image", {})
-        sheet_records.append(
-            {
-                "id": sheet.id,
-                "name": sheet.name,
-                "english_name": sheet.english_name,
-                "description": sheet.description,
-                "prompt": sheet.prompt,
-                "provider": artifact.metadata.get("provider", "unknown"),
-                "adapter": artifact.metadata.get("adapter", "unknown"),
-                "endpoint": artifact.metadata.get("endpoint", ""),
-                "model": artifact.metadata.get("model", "unknown"),
-                "request": artifact.metadata.get("request", {}),
-                "file": rel_image,
-                "metadata_file": rel_metadata,
-                "sha256": _sha256_file(copied_image),
-                "width": image_meta.get("width"),
-                "height": image_meta.get("height"),
-                "grid": {
-                    "columns": GRID_COLUMNS,
-                    "rows": GRID_ROWS,
-                    "cell_count": GRID_CELL_COUNT,
-                    "item_map": [
-                        {
-                            "cell_index": item.cell_index,
-                            "row": item.row,
-                            "column": item.column,
-                            "item_id": item.id,
-                            "name": item.name,
-                            "category": item.category,
-                        }
-                        for item in sheet.items
-                    ],
-                },
-                "elapsed_seconds": artifact.metadata.get("elapsed_seconds"),
-                "background_mode": artifact.background_mode,
-            }
-        )
 
-        for item in sheet.items:
-            processed = process_grid_item(copied_image, sheet, item)
-            processed_assets.append(processed)
-            category_dir = sprites_dir / item.category
-            category_dir.mkdir(parents=True, exist_ok=True)
-            relative_path = Path("sprites") / item.category / f"{item.id}.png"
-            target = output / relative_path
-            processed.image.save(target, format="PNG", optimize=True)
-            info = inspect_image(processed.image)
-            by_category[item.category] += 1
-            asset_records.append(
+        replaced_assets = [
+            record
+            for record in existing_assets
+            if existing_sheet_by_asset[str(record.get("id"))] in selected_sheet_ids
+        ]
+        replaced_refs = [
+            record
+            for record in existing_refs
+            if record.get("id") in selected_sheet_ids
+        ]
+        for record in replaced_assets:
+            _unlink_pack_file(staging, record, "file")
+        for record in replaced_refs:
+            _unlink_pack_file(staging, record, "file")
+            _unlink_pack_file(staging, record, "metadata_file")
+
+        sprites_dir = staging / "sprites"
+        references_out = staging / "references"
+        grids_out = references_out / "grids"
+        sprites_dir.mkdir(parents=True, exist_ok=True)
+        grids_out.mkdir(parents=True, exist_ok=True)
+
+        new_processed_by_id: dict[str, ProcessedGridAsset] = {}
+        new_asset_records: list[dict[str, Any]] = []
+        new_sheet_records: list[dict[str, Any]] = []
+        preview_records = [
+            _reference_preview_from_manifest(staging, record)
+            for record in preserved_refs
+        ]
+
+        for artifact in source_artifacts:
+            sheet = artifact.sheet
+            copied_image = grids_out / artifact.image_path.name
+            copied_metadata = grids_out / artifact.metadata_path.name
+            shutil.copy2(artifact.image_path, copied_image)
+            shutil.copy2(artifact.metadata_path, copied_metadata)
+            preview_records.append(
+                _reference_preview_from_artifact(artifact, copied_image)
+            )
+            rel_image = copied_image.relative_to(staging).as_posix()
+            rel_metadata = copied_metadata.relative_to(staging).as_posix()
+            image_meta = artifact.metadata.get("image", {})
+            new_sheet_records.append(
                 {
-                    "id": item.id,
-                    "name": item.name,
-                    "english_name": item.english_name,
-                    "category": item.category,
-                    "category_label": CATEGORY_LABELS[item.category],
-                    "archetype": item.archetype,
-                    "theme": f"grid_{sheet.final_size}",
-                    "theme_label": "Minecraft 魔法",
-                    "variant": f"grid{sheet.final_size}",
-                    "scale": 1,
-                    "logical_width": processed.logical_width,
-                    "logical_height": processed.logical_height,
-                    "width": info["width"],
-                    "height": info["height"],
-                    "size": f"{info['width']}x{info['height']}",
-                    "description": processed.spec.description,
-                    "tags": list(processed.spec.tags),
-                    "sparkles": 0,
-                    "file": relative_path.as_posix(),
-                    "sha256": _sha256_file(target),
-                    "transparent_background": True,
-                    "alpha_values": info["alpha_values"],
-                    "bbox": info["bbox"],
-                    "palette_count": info["palette_count"],
-                    "colors": info["colors"],
-                    "source": {
-                        "kind": "model-3x3-grid",
-                        "provider": artifact.metadata.get("provider", "unknown"),
-                        "adapter": artifact.metadata.get("adapter", "unknown"),
-                        "model": artifact.metadata.get("model", "unknown"),
-                        "grid_id": sheet.id,
-                        "reference_file": rel_image,
-                        "reference_metadata": rel_metadata,
-                        "reference_sha256": processed.source_sha256,
-                        "reference_size": [processed.source_width, processed.source_height],
-                        "prompt": sheet.prompt,
-                    },
+                    "id": sheet.id,
+                    "name": sheet.name,
+                    "english_name": sheet.english_name,
+                    "description": sheet.description,
+                    "prompt": sheet.prompt,
+                    "provider": artifact.metadata.get("provider", "unknown"),
+                    "adapter": artifact.metadata.get("adapter", "unknown"),
+                    "endpoint": artifact.metadata.get("endpoint", ""),
+                    "model": artifact.metadata.get("model", "unknown"),
+                    "request": artifact.metadata.get("request", {}),
+                    "file": rel_image,
+                    "metadata_file": rel_metadata,
+                    "sha256": _sha256_file(copied_image),
+                    "width": image_meta.get("width"),
+                    "height": image_meta.get("height"),
                     "grid": {
-                        "sheet_id": sheet.id,
-                        "cell_index": processed.cell_index,
-                        "row": processed.cell_row,
-                        "column": processed.cell_column,
-                        "cell_box": list(processed.cell_box),
-                        "subject_box": list(processed.subject_box),
-                        "cell_width": processed.cell_box[2] - processed.cell_box[0],
-                        "cell_height": processed.cell_box[3] - processed.cell_box[1],
+                        "columns": GRID_COLUMNS,
+                        "rows": GRID_ROWS,
+                        "cell_count": GRID_CELL_COUNT,
+                        "item_map": [
+                            {
+                                "cell_index": item.cell_index,
+                                "row": item.row,
+                                "column": item.column,
+                                "item_id": item.id,
+                                "name": item.name,
+                                "category": item.category,
+                            }
+                            for item in sheet.items
+                        ],
                     },
-                    "processing": {
-                        "method": "equal-grid-slice+alpha-clean+median-cut+outline",
-                        "background_mode": processed.background_mode,
-                        "final_size": sheet.final_size,
-                        "logical_size": processed.logical_width,
-                        "palette_colors_target": sheet.palette_colors,
-                        "add_outline": sheet.add_outline,
-                        "outline_hex": sheet.outline_hex,
-                        "margin_ratio": sheet.margin_ratio,
-                        "alpha_threshold": processed.alpha_threshold,
-                        "logical_alpha_cutoff": processed.logical_alpha_cutoff,
-                        "removed_components": processed.removed_components,
-                    },
+                    "elapsed_seconds": artifact.metadata.get("elapsed_seconds"),
+                    "background_mode": artifact.background_mode,
                 }
             )
 
-    reference_preview = references_out / "contact-sheet.png"
-    build_grid_reference_preview(reference_preview, copied_artifacts)
+            for item in sheet.items:
+                processed = process_grid_item(copied_image, sheet, item)
+                new_processed_by_id[item.id] = processed
+                category_dir = sprites_dir / item.category
+                category_dir.mkdir(parents=True, exist_ok=True)
+                relative_path = Path("sprites") / item.category / f"{item.id}.png"
+                target = staging / relative_path
+                processed.image.save(target, format="PNG", optimize=True)
+                info = inspect_image(processed.image)
+                new_asset_records.append(
+                    {
+                        "id": item.id,
+                        "name": item.name,
+                        "english_name": item.english_name,
+                        "category": item.category,
+                        "category_label": CATEGORY_LABELS[item.category],
+                        "archetype": item.archetype,
+                        "theme": f"grid_{sheet.final_size}",
+                        "theme_label": "Minecraft 魔法",
+                        "variant": f"grid{sheet.final_size}",
+                        "scale": 1,
+                        "logical_width": processed.logical_width,
+                        "logical_height": processed.logical_height,
+                        "width": info["width"],
+                        "height": info["height"],
+                        "size": f"{info['width']}x{info['height']}",
+                        "description": processed.spec.description,
+                        "tags": list(processed.spec.tags),
+                        "sparkles": 0,
+                        "file": relative_path.as_posix(),
+                        "sha256": _sha256_file(target),
+                        "transparent_background": True,
+                        "alpha_values": info["alpha_values"],
+                        "bbox": info["bbox"],
+                        "palette_count": info["palette_count"],
+                        "colors": info["colors"],
+                        "source": {
+                            "kind": "model-3x3-grid",
+                            "provider": artifact.metadata.get("provider", "unknown"),
+                            "adapter": artifact.metadata.get("adapter", "unknown"),
+                            "model": artifact.metadata.get("model", "unknown"),
+                            "grid_id": sheet.id,
+                            "reference_file": rel_image,
+                            "reference_metadata": rel_metadata,
+                            "reference_sha256": processed.source_sha256,
+                            "reference_size": [
+                                processed.source_width,
+                                processed.source_height,
+                            ],
+                            "prompt": sheet.prompt,
+                        },
+                        "grid": {
+                            "sheet_id": sheet.id,
+                            "cell_index": processed.cell_index,
+                            "row": processed.cell_row,
+                            "column": processed.cell_column,
+                            "cell_box": list(processed.cell_box),
+                            "subject_box": list(processed.subject_box),
+                            "cell_width": processed.cell_box[2] - processed.cell_box[0],
+                            "cell_height": processed.cell_box[3] - processed.cell_box[1],
+                        },
+                        "processing": {
+                            "method": "equal-grid-slice+alpha-clean+median-cut+outline",
+                            "background_mode": processed.background_mode,
+                            "final_size": sheet.final_size,
+                            "logical_size": processed.logical_width,
+                            "palette_colors_target": sheet.palette_colors,
+                            "add_outline": sheet.add_outline,
+                            "outline_hex": sheet.outline_hex,
+                            "margin_ratio": sheet.margin_ratio,
+                            "alpha_threshold": processed.alpha_threshold,
+                            "logical_alpha_cutoff": processed.logical_alpha_cutoff,
+                            "removed_components": processed.removed_components,
+                        },
+                    }
+                )
 
-    from . import __version__
+        reference_preview = references_out / "contact-sheet.png"
+        build_grid_reference_preview(reference_preview, preview_records)
 
-    providers = sorted(
-        {
-            str(record.get("provider", "unknown"))
-            for record in sheet_records
+        existing_ref_by_id = {
+            str(record.get("id")): record for record in existing_refs
         }
-    )
-    models = sorted(
-        {
-            str(record.get("model", "unknown"))
-            for record in sheet_records
+        preserved_ref_by_id = {
+            str(record.get("id")): record for record in preserved_refs
         }
-    )
-    final_sizes = sorted({sheet.final_size for sheet in all_sheets})
-    manifest: dict[str, Any] = {
-        "schema_version": 3,
-        "generator": {
-            "name": "Pixel Forge",
-            "version": __version__,
-            "mode": "model-3x3-grid-to-pixel-pack",
-            "dependency": "Pillow + NumPy + Requests",
-        },
-        "size_policy": {
-            "min_width": MIN_SIZE,
-            "max_width": MAX_SIZE,
-            "min_height": MIN_SIZE,
-            "max_height": MAX_SIZE,
-            "note": "每张九宫格可配置 16×16 至 64×64 的正方形像素输出",
-        },
-        "source": {
-            "provider": providers[0] if len(providers) == 1 else providers,
-            "providers": providers,
-            "model": models[0] if len(models) == 1 else models,
-            "models": models,
-            "generation": {
-                "per_reference_requests": True,
-                "requests": {
-                    record["id"]: record.get("request", {})
-                    for record in sheet_records
+        new_ref_by_id = {
+            str(record.get("id")): record for record in new_sheet_records
+        }
+        existing_assets_by_sheet: dict[str, list[dict[str, Any]]] = {}
+        for record in preserved_assets:
+            sheet_id = existing_sheet_by_asset[str(record.get("id"))]
+            existing_assets_by_sheet.setdefault(sheet_id, []).append(record)
+        new_assets_by_sheet: dict[str, list[dict[str, Any]]] = {
+            sheet_id: [] for sheet_id in new_ref_by_id
+        }
+        for record in new_asset_records:
+            new_assets_by_sheet[str(record["grid"]["sheet_id"])].append(record)
+
+        ordered_sheet_ids: list[str] = []
+        for record in existing_refs:
+            sheet_id = str(record.get("id"))
+            if (
+                sheet_id in preserved_ref_by_id or sheet_id in new_ref_by_id
+            ) and sheet_id not in ordered_sheet_ids:
+                ordered_sheet_ids.append(sheet_id)
+        for record in new_sheet_records:
+            sheet_id = str(record.get("id"))
+            if sheet_id not in ordered_sheet_ids:
+                ordered_sheet_ids.append(sheet_id)
+
+        sheet_records: list[dict[str, Any]] = []
+        asset_records: list[dict[str, Any]] = []
+        for sheet_id in ordered_sheet_ids:
+            if sheet_id in new_ref_by_id:
+                sheet_records.append(new_ref_by_id[sheet_id])
+                asset_records.extend(new_assets_by_sheet.get(sheet_id, []))
+            else:
+                sheet_records.append(
+                    preserved_ref_by_id.get(sheet_id)
+                    or existing_ref_by_id[sheet_id]
+                )
+                asset_records.extend(existing_assets_by_sheet.get(sheet_id, []))
+        by_category = Counter(record["category"] for record in asset_records)
+
+        from . import __version__
+
+        providers = sorted(
+            {str(record.get("provider", "unknown")) for record in sheet_records}
+        )
+        models = sorted(
+            {str(record.get("model", "unknown")) for record in sheet_records}
+        )
+        final_sizes_set: set[int] = set()
+        for record in asset_records:
+            processing = record.get("processing", {})
+            candidate = processing.get("final_size") or record.get("width")
+            if isinstance(candidate, int):
+                final_sizes_set.add(candidate)
+        final_sizes = sorted(final_sizes_set)
+        manifest: dict[str, Any] = {
+            "schema_version": 3,
+            "generator": {
+                "name": "Pixel Forge",
+                "version": __version__,
+                "mode": _GRID_PACK_MODE,
+                "dependency": "Pillow + NumPy + Requests",
+            },
+            "size_policy": {
+                "min_width": MIN_SIZE,
+                "max_width": MAX_SIZE,
+                "min_height": MIN_SIZE,
+                "max_height": MAX_SIZE,
+                "note": "每张九宫格可配置 16×16 至 64×64 的正方形像素输出",
+            },
+            "source": {
+                "provider": providers[0] if len(providers) == 1 else providers,
+                "providers": providers,
+                "model": models[0] if len(models) == 1 else models,
+                "models": models,
+                "generation": {
+                    "per_reference_requests": True,
+                    "requests": {
+                        record["id"]: record.get("request", {})
+                        for record in sheet_records
+                    },
+                },
+                "grid_layout": {
+                    "columns": GRID_COLUMNS,
+                    "rows": GRID_ROWS,
+                    "cells_per_reference": GRID_CELL_COUNT,
+                    "reference_calls": len(sheet_records),
+                    "items": len(asset_records),
+                    "final_sizes": final_sizes,
+                },
+                "reference_count": len(sheet_records),
+                "references": sheet_records,
+                "contact_sheet": reference_preview.relative_to(staging).as_posix(),
+            },
+            "totals": {
+                "assets": len(asset_records),
+                "references": len(sheet_records),
+                "grid_sheets": len(sheet_records),
+                "by_category": {
+                    key: by_category[key] for key in CATEGORY_LABELS
                 },
             },
-            "grid_layout": {
-                "columns": GRID_COLUMNS,
-                "rows": GRID_ROWS,
-                "cells_per_reference": GRID_CELL_COUNT,
-                "reference_calls": len(sheet_records),
-                "items": len(asset_records),
-                "final_sizes": final_sizes,
-            },
-            "reference_count": len(sheet_records),
-            "references": sheet_records,
-            "contact_sheet": reference_preview.relative_to(output).as_posix(),
-        },
-        "totals": {
-            "assets": len(asset_records),
-            "references": len(sheet_records),
-            "grid_sheets": len(sheet_records),
-            "by_category": {
-                key: by_category[key] for key in CATEGORY_LABELS
-            },
-        },
-        "assets": asset_records,
-        "sheets": {},
-        "preview": {},
-    }
-    build_sheets_and_preview(output, processed_assets, manifest)
-    manifest_path = output / "manifest.json"
-    manifest_path.write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    return manifest
+            "assets": asset_records,
+            "sheets": {},
+            "preview": {},
+        }
+        rendered_assets = [
+            new_processed_by_id.get(record["id"])
+            or _existing_rendered_asset(staging, record)
+            for record in asset_records
+        ]
+        build_sheets_and_preview(staging, rendered_assets, manifest)
+        manifest_path = staging / "manifest.json"
+        manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        staged_result = verify_pack(staging)
+        if not staged_result.ok:
+            details = "\n".join(
+                f"- {error}" for error in staged_result.errors[:8]
+            )
+            raise ValueError(f"统一素材库暂存目录校验失败：\n{details}")
+        _commit_staged_output(staging, output)
+        return manifest
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 __all__ = [

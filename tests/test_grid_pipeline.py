@@ -231,6 +231,22 @@ class GridCatalogTests(unittest.TestCase):
             self.assertEqual(artifacts[0].background_mode, "border-key")
             self.assertEqual(artifacts[1].background_mode, "alpha")
 
+    def test_reused_sheet_id_rejects_a_changed_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            sheet = GRID_SHEETS[0]
+            _write_grid_reference_for_sheet(root, sheet, opaque_white=False)
+            changed = replace(
+                sheet,
+                prompt=sheet.prompt.replace("第一行", "新版第一行"),
+            )
+            with self.assertRaisesRegex(ValueError, "提示词与当前计划不一致"):
+                generate_grid_references(
+                    root,
+                    sheets=(changed,),
+                    workers=1,
+                )
+
     def test_generation_uses_selected_non_ark_provider(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             base = Path(temp_dir)
@@ -408,6 +424,145 @@ class GridPackTests(unittest.TestCase):
             tampered = verify_pack(out)
             self.assertFalse(tampered.ok)
             self.assertTrue(any("模型参考图 SHA-256" in error for error in tampered.errors))
+
+    def test_multiple_plans_accumulate_into_one_library_and_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            refs = base / "refs"
+            out = base / "library"
+            sheet_first = replace(
+                GRID_SHEETS[0],
+                id="project_library_first",
+                name="项目统一素材库 A",
+            )
+            sheet_second = replace(
+                GRID_SHEETS[1],
+                id="project_library_second",
+                name="项目统一素材库 B",
+                prompt=GRID_SHEETS[1].prompt.replace("16×16像素", "32×32像素"),
+                final_size=32,
+            )
+            _write_grid_reference_for_sheet(refs, sheet_first, opaque_white=True)
+            _write_grid_reference_for_sheet(refs, sheet_second, opaque_white=False)
+
+            first = build_grid_pack(refs, out, sheets=(sheet_first,))
+            self.assertEqual(first["totals"]["assets"], 9)
+
+            # 第二次不传 reset/force，也不换目录：应自动增量合并。
+            second = build_grid_pack(refs, out, sheets=(sheet_second,))
+            self.assertEqual(second["totals"]["assets"], 18)
+            self.assertEqual(second["totals"]["references"], 2)
+            self.assertEqual(
+                second["totals"]["by_category"],
+                {"weapons": 6, "equipment": 6, "items": 6},
+            )
+            self.assertEqual(
+                [record["id"] for record in second["source"]["references"]],
+                ["project_library_first", "project_library_second"],
+            )
+            self.assertEqual(
+                second["source"]["grid_layout"]["final_sizes"],
+                [16, 32],
+            )
+            self.assertEqual(len(list((out / "sprites").rglob("*.png"))), 18)
+            html = (out / "catalog.html").read_text(encoding="utf-8")
+            self.assertIn("project_library_first", html)
+            self.assertIn("project_library_second", html)
+            result = verify_pack(out)
+            self.assertTrue(result.ok, msg="\n".join(result.errors))
+
+    def test_rebuilding_one_sheet_replaces_only_its_nine_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            refs = base / "refs"
+            out = base / "library"
+            sheet_first = replace(
+                GRID_SHEETS[0],
+                id="replaceable_sheet",
+                name="可重建九宫格",
+            )
+            sheet_second = replace(
+                GRID_SHEETS[1],
+                id="preserved_sheet",
+                name="保留九宫格",
+            )
+            _write_grid_reference_for_sheet(refs, sheet_first, opaque_white=True)
+            _write_grid_reference_for_sheet(refs, sheet_second, opaque_white=False)
+            build_grid_pack(refs, out, sheets=(sheet_first,))
+            build_grid_pack(refs, out, sheets=(sheet_second,))
+
+            old_first_item = sheet_first.items[0]
+            replacement_item = replace(
+                old_first_item,
+                id="replaceable_sheet_new_item",
+                name="重建后的新物品",
+                english_name="Rebuilt First Item",
+            )
+            rebuilt_first = replace(
+                sheet_first,
+                items=(replacement_item, *sheet_first.items[1:]),
+            )
+            manifest = build_grid_pack(refs, out, sheets=(rebuilt_first,))
+            ids = {asset["id"] for asset in manifest["assets"]}
+            self.assertEqual(manifest["totals"]["assets"], 18)
+            self.assertIn("replaceable_sheet_new_item", ids)
+            self.assertIn(sheet_second.items[0].id, ids)
+            self.assertNotIn(old_first_item.id, ids)
+            self.assertEqual(
+                [record["id"] for record in manifest["source"]["references"]],
+                ["replaceable_sheet", "preserved_sheet"],
+            )
+            self.assertFalse(
+                (out / "sprites" / old_first_item.category / f"{old_first_item.id}.png").exists()
+            )
+            result = verify_pack(out)
+            self.assertTrue(result.ok, msg="\n".join(result.errors))
+
+    def test_reset_rebuilds_library_with_only_selected_plan(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            refs = base / "refs"
+            out = base / "library"
+            sheet_first = replace(GRID_SHEETS[0], id="reset_first")
+            sheet_second = replace(GRID_SHEETS[1], id="reset_second")
+            _write_grid_reference_for_sheet(refs, sheet_first, opaque_white=True)
+            _write_grid_reference_for_sheet(refs, sheet_second, opaque_white=False)
+            build_grid_pack(refs, out, sheets=(sheet_first,))
+            manifest = build_grid_pack(
+                refs,
+                out,
+                sheets=(sheet_second,),
+                reset=True,
+            )
+            self.assertEqual(manifest["totals"]["assets"], 9)
+            self.assertEqual(manifest["totals"]["references"], 1)
+            self.assertEqual(
+                [record["id"] for record in manifest["source"]["references"]],
+                ["reset_second"],
+            )
+            result = verify_pack(out)
+            self.assertTrue(result.ok, msg="\n".join(result.errors))
+
+    def test_cross_sheet_item_id_collision_preserves_existing_library(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            refs = base / "refs"
+            out = base / "library"
+            sheet_first = replace(GRID_SHEETS[0], id="collision_first")
+            sheet_collision = replace(
+                GRID_SHEETS[1],
+                id="collision_second",
+                items=GRID_SHEETS[0].items,
+            )
+            _write_grid_reference_for_sheet(refs, sheet_first, opaque_white=True)
+            _write_grid_reference_for_sheet(refs, sheet_collision, opaque_white=False)
+            build_grid_pack(refs, out, sheets=(sheet_first,))
+            before = (out / "manifest.json").read_bytes()
+            with self.assertRaisesRegex(ValueError, "重复素材 ID"):
+                build_grid_pack(refs, out, sheets=(sheet_collision,))
+            self.assertEqual((out / "manifest.json").read_bytes(), before)
+            result = verify_pack(out)
+            self.assertTrue(result.ok, msg="\n".join(result.errors))
 
 
 if __name__ == "__main__":

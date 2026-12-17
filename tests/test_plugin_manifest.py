@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -67,6 +68,43 @@ def _create_synthetic_grid(plan_path: Path, refs_dir: Path) -> None:
     }
     image_path.with_suffix(".json").write_text(
         json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _write_single_sheet_plan(path: Path, sheet) -> None:
+    payload = {
+        "schema_version": 1,
+        "sheets": [
+            {
+                "id": sheet.id,
+                "name": sheet.name,
+                "english_name": sheet.english_name,
+                "description": sheet.description,
+                "prompt": sheet.prompt,
+                "outline_hex": sheet.outline_hex,
+                "palette_colors": sheet.palette_colors,
+                "margin_ratio": sheet.margin_ratio,
+                "add_outline": sheet.add_outline,
+                "final_size": sheet.final_size,
+                "items": [
+                    {
+                        "id": item.id,
+                        "name": item.name,
+                        "english_name": item.english_name,
+                        "category": item.category,
+                        "archetype": item.archetype,
+                        "subject": item.subject,
+                        "tags": list(item.tags),
+                        "cell_index": item.cell_index,
+                    }
+                    for item in sheet.items
+                ],
+            }
+        ],
+    }
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
 
@@ -193,6 +231,76 @@ class PluginWrapperTests(unittest.TestCase):
             )
             self.assertEqual(verify.returncode, 0, msg=verify.stderr)
             self.assertIn("校验通过", verify.stdout)
+
+    def test_wrapper_accumulates_repeated_runs_in_default_project_library(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            template = load_grid_plan(EXAMPLE_PLAN)[0]
+            first_sheet = replace(
+                template,
+                id="wrapper_library_first",
+                name="项目默认素材库 A",
+            )
+            second_items = tuple(
+                replace(item, id=f"wrapper_second_{item.id}")
+                for item in template.items
+            )
+            second_sheet = replace(
+                template,
+                id="wrapper_library_second",
+                name="项目默认素材库 B",
+                items=second_items,
+            )
+            first_plan = base / "plan-a.json"
+            second_plan = base / "plan-b.json"
+            _write_single_sheet_plan(first_plan, first_sheet)
+            _write_single_sheet_plan(second_plan, second_sheet)
+            default_refs = base / "references" / "seedream-grid"
+            _create_synthetic_grid(first_plan, default_refs)
+            _create_synthetic_grid(second_plan, default_refs)
+            env = {**os.environ, "PYTHONUTF8": "1"}
+            env.pop("ARK_API_KEY", None)
+            for plan in (first_plan, second_plan):
+                process = subprocess.run(
+                    [
+                        sys.executable,
+                        str(WRAPPER),
+                        "grid-process",
+                        "--plan",
+                        str(plan),
+                    ],
+                    cwd=base,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    env=env,
+                    check=False,
+                )
+                self.assertEqual(process.returncode, 0, msg=process.stderr)
+                self.assertIn("统一素材库", process.stdout)
+
+            output = base / "dist" / "grid-pixel-assets"
+            manifest = json.loads(
+                (output / "manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(manifest["totals"]["assets"], 18)
+            self.assertEqual(manifest["totals"]["references"], 2)
+            html = (output / "catalog.html").read_text(encoding="utf-8")
+            self.assertIn("wrapper_library_first", html)
+            self.assertIn("wrapper_library_second", html)
+            self.assertEqual(len(list((output / "sprites").rglob("*.png"))), 18)
+            verify = subprocess.run(
+                [sys.executable, str(WRAPPER), "verify", str(output)],
+                cwd=base,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                check=False,
+            )
+            self.assertEqual(verify.returncode, 0, msg=verify.stderr)
 
     def test_wrapper_config_init_and_show_are_redacted(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

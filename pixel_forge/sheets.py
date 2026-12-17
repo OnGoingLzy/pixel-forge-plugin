@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .catalog import CATEGORY_LABELS
-from .generator import RenderedAsset
+from .catalog import CATEGORY_LABELS, AssetSpec
+
+
+class SpriteAsset(Protocol):
+    """可写入图集与总览图的像素素材接口。"""
+
+    spec: AssetSpec
+    image: Image.Image
+    logical_width: int
+    logical_height: int
 
 SHEET_CELL_SIZE = 64
 CATEGORY_COLUMNS = 6
@@ -31,7 +39,7 @@ CATEGORY_ACCENTS = {
 
 def _build_sprite_sheet(
     destination: Path,
-    assets: list[RenderedAsset],
+    assets: list[SpriteAsset],
     columns: int,
     cell_size: int = SHEET_CELL_SIZE,
 ) -> dict[str, Any]:
@@ -105,7 +113,7 @@ def _fit_integer_scale(width: int, height: int, max_width: int, max_height: int)
 
 def build_contact_sheet(
     destination: Path,
-    rendered_assets: list[RenderedAsset],
+    rendered_assets: list[SpriteAsset],
 ) -> dict[str, Any]:
     """生成带分类、名称与尺寸信息的总览 PNG。"""
 
@@ -245,7 +253,7 @@ def build_contact_sheet(
 
 def build_sheets_and_preview(
     output: Path,
-    rendered_assets: list[RenderedAsset],
+    rendered_assets: list[SpriteAsset],
     manifest: dict[str, Any],
 ) -> None:
     """生成分类图集、总图集、总览图和离线浏览器。"""

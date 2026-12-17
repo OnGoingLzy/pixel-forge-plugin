@@ -74,9 +74,7 @@ $env:GEMINI_API_KEY = "<Gemini API Key>"
 ```powershell
 python <skill-dir>/scripts/pixel_assets.py grid-build `
   --provider openai `
-  --refs-dir references/custom-grids `
-  --out dist/custom-pixels `
-  --force
+  --plan grid-plan.json
 ```
 
 查看已加载文件和每个供应商的 Key 状态：
