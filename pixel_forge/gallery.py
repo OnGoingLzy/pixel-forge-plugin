@@ -295,11 +295,8 @@ CATALOG_TEMPLATE = r"""<!doctype html>
       width: 7px;
       height: 7px;
       border-radius: 2px;
-      background: var(--muted);
+      background: var(--accent, var(--muted));
     }
-    .cat-weapons .cat-dot { background: var(--weapons); }
-    .cat-equipment .cat-dot { background: var(--equipment); }
-    .cat-items .cat-dot { background: var(--items); }
     .theme-name {
       overflow: hidden;
       white-space: nowrap;
@@ -565,7 +562,7 @@ CATALOG_TEMPLATE = r"""<!doctype html>
       <div class="mast-stats" aria-label="素材包摘要">
         <div><strong id="stat-total">0</strong>透明 PNG</div>
         <div><strong>16–64 px</strong>宽高范围</div>
-        <div><strong id="stat-categories">0 / 0 / 0</strong>武器 / 装备 / 物品</div>
+        <div><strong id="stat-categories">0</strong><span id="stat-category-labels">分类统计</span></div>
       </div>
     </header>
 
@@ -682,12 +679,22 @@ CATALOG_TEMPLATE = r"""<!doctype html>
       const openReference = document.getElementById("open-reference");
 
       document.getElementById("stat-total").textContent = String(assets.length);
-      const categoryTotals = payload.totals.by_category;
-      document.getElementById("stat-categories").textContent = [
-        categoryTotals.weapons,
-        categoryTotals.equipment,
-        categoryTotals.items
-      ].join(" / ");
+      const categoryTotals = payload.totals.by_category || {};
+      const categoryLabels = payload.category_labels || {};
+      const categoryColors = payload.category_colors || {};
+      assets.forEach(asset => {
+        if (!categoryLabels[asset.category]) {
+          categoryLabels[asset.category] = asset.category_label || asset.category;
+        }
+      });
+      const categoryOrder = Object.keys(categoryLabels).filter(
+        category => (categoryTotals[category] || 0) > 0
+          || assets.some(asset => asset.category === category)
+      );
+      document.getElementById("stat-categories").textContent =
+        categoryOrder.map(category => categoryTotals[category] || 0).join(" / ") || "0";
+      document.getElementById("stat-category-labels").textContent =
+        categoryOrder.map(category => categoryLabels[category] || category).join(" / ") || "分类统计";
 
       function autoScale(asset, maxWidth, maxHeight) {
         return Math.max(1, Math.floor(Math.min(maxWidth / asset.width, maxHeight / asset.height)));
@@ -702,9 +709,10 @@ CATALOG_TEMPLATE = r"""<!doctype html>
       function renderCategoryButtons() {
         const options = [
           ["all", "全部"],
-          ["weapons", "武器"],
-          ["equipment", "装备"],
-          ["items", "物品"]
+          ...categoryOrder.map(category => [
+            category,
+            categoryLabels[category] || category
+          ])
         ];
         const fragment = document.createDocumentFragment();
         options.forEach(([key, label]) => {
@@ -769,7 +777,9 @@ CATALOG_TEMPLATE = r"""<!doctype html>
       function makeCard(asset) {
         const card = document.createElement("button");
         card.type = "button";
-        card.className = `card cat-${asset.category}`;
+        card.className = "card";
+        const accent = categoryColors[asset.category] || "#e4b34c";
+        card.style.setProperty("--accent", accent);
         card.setAttribute("aria-label", `查看 ${asset.name}，${asset.size} 像素`);
         card.addEventListener("click", () => openInspector(asset));
 
@@ -807,6 +817,7 @@ CATALOG_TEMPLATE = r"""<!doctype html>
         const dot = document.createElement("i");
         dot.className = "cat-dot";
         dot.setAttribute("aria-hidden", "true");
+        dot.style.background = accent;
         category.append(dot, document.createTextNode(asset.category_label));
         const theme = document.createElement("span");
         theme.className = "theme-name";
@@ -965,6 +976,8 @@ def write_catalog_html(output: Path, manifest: dict[str, Any]) -> str:
 
     payload = {
         "size_policy": manifest["size_policy"],
+        "category_labels": manifest.get("category_labels", {}),
+        "category_colors": manifest.get("category_colors", {}),
         "totals": manifest["totals"],
         "assets": manifest["assets"],
     }

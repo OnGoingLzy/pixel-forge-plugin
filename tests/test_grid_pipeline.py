@@ -19,7 +19,9 @@ from pixel_forge.grid_catalog import (
     DEFAULT_FINAL_SIZE,
     GRID_CELL_COUNT,
     GRID_SHEETS,
+    effective_grid_prompt,
     validate_grid_catalog,
+    validate_grid_sheets,
 )
 from pixel_forge.grid_plan import PLAN_SCHEMA_VERSION, load_grid_plan
 from pixel_forge.grid_pipeline import (
@@ -131,6 +133,8 @@ def _write_plan(path: Path, sheet) -> None:
                 "margin_ratio": sheet.margin_ratio,
                 "add_outline": sheet.add_outline,
                 "final_size": sheet.final_size,
+                "category_labels": dict(sheet.category_labels),
+                "append_prompt_suffix": sheet.append_prompt_suffix,
                 "items": [
                     {
                         "id": item.id,
@@ -152,12 +156,14 @@ def _write_plan(path: Path, sheet) -> None:
 
 class _FakeImageClient:
     providers_seen: list[str] = []
+    prompts_seen: list[str] = []
 
     def __init__(self, provider) -> None:
         self.provider = provider
         self.providers_seen.append(provider.name)
 
     def generate(self, prompt: str, destination: Path, *, size: str = "1K") -> None:
+        self.prompts_seen.append(prompt)
         image = Image.new("RGBA", (384, 384), (0, 0, 0, 0))
         draw = ImageDraw.Draw(image)
         for index in range(9):
@@ -247,6 +253,137 @@ class GridCatalogTests(unittest.TestCase):
                     workers=1,
                 )
 
+    def test_prompt_constraints_are_autofilled_without_keyword_gate(self) -> None:
+        sheet = replace(
+            GRID_SHEETS[0],
+            id="prompt_autofill",
+            prompt="绘制一套炼丹主题的像素图标。",
+        )
+        effective = effective_grid_prompt(sheet)
+        self.assertTrue(effective.startswith(sheet.prompt))
+        for marker in (
+            "3列×3行九宫格",
+            "纯透明背景",
+            "Minecraft风格",
+            "16×16像素",
+            "无文字",
+            "无水印",
+        ):
+            self.assertIn(marker, effective)
+        validate_grid_sheets((sheet,))
+        raw_only = replace(sheet, append_prompt_suffix=False)
+        self.assertEqual(effective_grid_prompt(raw_only), sheet.prompt)
+
+        # 提示词长度由具体供应商限制；计划校验不再硬编码 300 字。
+        long_prompt = replace(
+            sheet,
+            id="prompt_long_provider_specific",
+            prompt="仙" * 360,
+        )
+        validate_grid_sheets((long_prompt,))
+
+    def test_sparse_custom_category_plan_builds_dynamic_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            refs = base / "refs"
+            out = base / "library"
+            plan_path = base / "custom-plan.json"
+            first_item = replace(
+                GRID_SHEETS[0].items[0],
+                id="foundation_pill",
+                name="筑基丹",
+                english_name="Foundation Pill",
+                category="consumables",
+                tags=("修仙", "丹药"),
+                cell_index=0,
+            )
+            second_item = replace(
+                GRID_SHEETS[0].items[1],
+                id="spirit_pill",
+                name="聚灵丹",
+                english_name="Spirit Pill",
+                category="consumables",
+                tags=("修仙", "丹药"),
+                cell_index=4,
+            )
+            sheet = replace(
+                GRID_SHEETS[0],
+                id="sparse_consumables",
+                name="丹药定制九宫格",
+                prompt="绘制两枚修仙丹药。",
+                items=(first_item, second_item),
+                category_labels=(("consumables", "丹药"),),
+            )
+            _write_plan(plan_path, sheet)
+            plan_payload = json.loads(plan_path.read_text(encoding="utf-8"))
+            plan_payload["category_labels"] = {
+                "consumables": "丹药",
+            }
+            plan_payload["sheets"][0].pop("category_labels", None)
+            plan_path.write_text(
+                json.dumps(plan_payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            loaded = load_grid_plan(plan_path)
+            self.assertEqual(len(loaded[0].items), 2)
+            self.assertEqual(loaded[0].category_label_map(), {"consumables": "丹药"})
+            self.assertEqual(
+                [item.cell_index for item in loaded[0].items],
+                [0, 4],
+            )
+            _write_grid_reference_for_sheet(refs, loaded[0], opaque_white=False)
+            manifest = build_grid_pack(refs, out, sheets=loaded)
+            self.assertEqual(manifest["totals"]["assets"], 2)
+            self.assertEqual(manifest["totals"]["references"], 1)
+            self.assertEqual(manifest["totals"]["by_category"], {"consumables": 2})
+            self.assertEqual(manifest["category_labels"], {"consumables": "丹药"})
+            self.assertIn("consumables", manifest["category_colors"])
+            self.assertTrue((out / "sheets" / "consumables.png").is_file())
+            self.assertFalse((out / "sheets" / "weapons.png").exists())
+            html = (out / "catalog.html").read_text(encoding="utf-8")
+            self.assertIn("丹药", html)
+            self.assertIn("consumables", html)
+            result = verify_pack(out)
+            self.assertTrue(result.ok, msg="\n".join(result.errors))
+
+    def test_sparse_plan_rejects_empty_duplicate_or_unsafe_specs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            empty_sheet = replace(
+                GRID_SHEETS[0],
+                id="empty_sheet",
+                items=(),
+            )
+            with self.assertRaisesRegex(ValueError, "必须包含 1..9 个物品"):
+                _write_plan(base / "empty.json", empty_sheet)
+                load_grid_plan(base / "empty.json")
+
+            duplicate_sheet = replace(
+                GRID_SHEETS[0],
+                id="duplicate_cells",
+                items=(
+                    GRID_SHEETS[0].items[0],
+                    replace(GRID_SHEETS[0].items[1], cell_index=0),
+                ),
+            )
+            _write_plan(base / "duplicate.json", duplicate_sheet)
+            with self.assertRaisesRegex(ValueError, "不能重复"):
+                load_grid_plan(base / "duplicate.json")
+
+            unsafe_item = replace(
+                GRID_SHEETS[0].items[0],
+                id="unsafe_category",
+                category="../escape",
+            )
+            unsafe_sheet = replace(
+                GRID_SHEETS[0],
+                id="unsafe_sheet",
+                items=(unsafe_item,),
+            )
+            _write_plan(base / "unsafe.json", unsafe_sheet)
+            with self.assertRaisesRegex(ValueError, "分类 ID.*非法"):
+                load_grid_plan(base / "unsafe.json")
+
     def test_generation_uses_selected_non_ark_provider(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             base = Path(temp_dir)
@@ -267,6 +404,12 @@ class GridCatalogTests(unittest.TestCase):
                 encoding="utf-8",
             )
             _FakeImageClient.providers_seen = []
+            _FakeImageClient.prompts_seen = []
+            bare_sheet = replace(
+                GRID_SHEETS[0],
+                id="provider_prompt_autofill",
+                prompt="绘制一把青蓝色符文长剑。",
+            )
             with (
                 patch.dict(os.environ, {"OPENAI_API_KEY": "unit-test-key"}, clear=True),
                 patch(
@@ -280,7 +423,7 @@ class GridCatalogTests(unittest.TestCase):
             ):
                 artifacts = generate_grid_references(
                     base / "refs",
-                    sheets=(GRID_SHEETS[0],),
+                    sheets=(bare_sheet,),
                     config_path=config_path,
                     workers=1,
                 )
@@ -289,6 +432,15 @@ class GridCatalogTests(unittest.TestCase):
             self.assertEqual(artifacts[0].metadata["provider"], "openai")
             self.assertEqual(artifacts[0].metadata["model"], "gpt-image-1")
             self.assertTrue(all(name == "openai" for name in _FakeImageClient.providers_seen))
+            self.assertEqual(
+                artifacts[0].metadata["prompt"],
+                effective_grid_prompt(bare_sheet),
+            )
+            self.assertIn("3列×3行九宫格", artifacts[0].metadata["prompt"])
+            self.assertEqual(
+                _FakeImageClient.prompts_seen,
+                [effective_grid_prompt(bare_sheet)],
+            )
 
     def test_project_plan_loads_and_builds_without_plugin_edits(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -337,6 +489,12 @@ class GridCatalogTests(unittest.TestCase):
                 [64],
             )
             self.assertTrue(all(asset["size"] == "64x64" for asset in manifest["assets"]))
+            self.assertTrue(
+                all(
+                    "64px" in asset["tags"] and "16px" not in asset["tags"]
+                    for asset in manifest["assets"]
+                )
+            )
             for asset in manifest["assets"]:
                 with Image.open(out / asset["file"]) as image:
                     self.assertEqual(image.size, (64, 64))
@@ -424,6 +582,60 @@ class GridPackTests(unittest.TestCase):
             tampered = verify_pack(out)
             self.assertFalse(tampered.ok)
             self.assertTrue(any("模型参考图 SHA-256" in error for error in tampered.errors))
+
+    def test_seventeen_items_and_one_equipment_need_no_category_quota(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            refs = base / "refs"
+            out = base / "library"
+
+            def bulk_item(index: int, cell_index: int, category: str):
+                template = GRID_SHEETS[0].items[cell_index]
+                return replace(
+                    template,
+                    id=f"bulk_{index:02d}",
+                    name=f"批量物品 {index:02d}",
+                    english_name=f"Bulk Item {index:02d}",
+                    category=category,
+                    tags=("批量", category),
+                    cell_index=cell_index,
+                )
+
+            first_sheet = replace(
+                GRID_SHEETS[0],
+                id="bulk_items_a",
+                name="批量物品九宫格 A",
+                prompt="只绘制九件物品。",
+                items=tuple(bulk_item(index, index, "items") for index in range(9)),
+            )
+            second_sheet = replace(
+                GRID_SHEETS[0],
+                id="bulk_items_b",
+                name="批量物品九宫格 B",
+                prompt="绘制八件物品和一件装备。",
+                items=tuple(
+                    bulk_item(
+                        index + 9,
+                        index,
+                        "equipment" if index == 8 else "items",
+                    )
+                    for index in range(9)
+                ),
+            )
+            _write_grid_reference_for_sheet(refs, first_sheet, opaque_white=True)
+            _write_grid_reference_for_sheet(refs, second_sheet, opaque_white=False)
+            manifest = build_grid_pack(
+                refs,
+                out,
+                sheets=(first_sheet, second_sheet),
+            )
+            self.assertEqual(manifest["totals"]["assets"], 18)
+            self.assertEqual(
+                manifest["totals"]["by_category"],
+                {"items": 17, "equipment": 1},
+            )
+            result = verify_pack(out)
+            self.assertTrue(result.ok, msg="\n".join(result.errors))
 
     def test_multiple_plans_accumulate_into_one_library_and_catalog(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

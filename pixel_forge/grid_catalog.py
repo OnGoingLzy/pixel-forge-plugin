@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
-from .catalog import CATEGORY_LABELS
+from .catalog import validate_category_slug
 
 GRID_COLUMNS = 3
 GRID_ROWS = 3
@@ -51,6 +52,59 @@ class GridSheetSpec:
     margin_ratio: float = 0.10
     add_outline: bool = True
     final_size: int = DEFAULT_FINAL_SIZE
+    category_labels: tuple[tuple[str, str], ...] = ()
+    append_prompt_suffix: bool = True
+
+    def category_label_map(self) -> dict[str, str]:
+        return dict(self.category_labels)
+
+
+def _has_grid_geometry(prompt: str) -> bool:
+    normalized = re.sub(r"\s+", "", prompt).lower()
+    if "九宫格" in normalized:
+        return True
+    if "3列" in normalized and "3行" in normalized:
+        return True
+    if "三列" in normalized and "三行" in normalized:
+        return True
+    return any(marker in normalized for marker in ("3×3", "3x3", "3*3"))
+
+
+def effective_grid_prompt(sheet: GridSheetSpec) -> str:
+    """按需补齐生图技术约束，保留用户的创意描述原文。"""
+
+    prompt = sheet.prompt.strip()
+    if not sheet.append_prompt_suffix:
+        return prompt
+    normalized = re.sub(r"\s+", "", prompt).lower()
+    clauses: list[str] = []
+    if not _has_grid_geometry(prompt):
+        clauses.append(
+            f"画面为{GRID_COLUMNS}列×{GRID_ROWS}行九宫格，"
+            "每格只放一个独立物品且不跨格"
+        )
+    if not any(
+        marker in normalized
+        for marker in ("透明背景", "透明底", "transparentbackground")
+    ):
+        clauses.append("纯透明背景")
+    if "minecraft" not in normalized:
+        clauses.append("Minecraft风格像素图标")
+    size = sheet.final_size
+    size_markers = (
+        f"{size}×{size}",
+        f"{size}x{size}",
+        f"{size}*{size}",
+    )
+    if not any(marker in normalized for marker in size_markers):
+        clauses.append(f"目标{size}×{size}像素点阵")
+    if "无文字" not in normalized and "notext" not in normalized:
+        clauses.append("无文字")
+    if "无水印" not in normalized and "nowatermark" not in normalized:
+        clauses.append("无水印")
+    if not clauses:
+        return prompt
+    return prompt.rstrip() + " 技术约束：" + "；".join(clauses) + "。"
 
 
 def _item(
@@ -131,7 +185,7 @@ GRID_SHEETS: tuple[GridSheetSpec, ...] = (
 
 
 def validate_grid_sheets(sheets: tuple[GridSheetSpec, ...]) -> None:
-    """校验一组九宫格的数量、物品映射、分类和提示词长度。"""
+    """校验九宫格的技术结构与映射；不限制内容分类配比。"""
 
     errors: list[str] = []
     if not sheets:
@@ -142,30 +196,40 @@ def validate_grid_sheets(sheets: tuple[GridSheetSpec, ...]) -> None:
         if sheet.id in sheet_ids:
             errors.append(f"九宫格 ID 重复：{sheet.id}")
         sheet_ids.add(sheet.id)
-        if len(sheet.prompt) > 300:
-            errors.append(f"{sheet.id} 提示词 {len(sheet.prompt)} 字，超过 300 字")
-        size_marker = f"{sheet.final_size}×{sheet.final_size}像素"
-        for required in ("3列×3行", "纯透明背景", "Minecraft风格", size_marker, "无水印"):
-            if required not in sheet.prompt:
-                errors.append(f"{sheet.id} 提示词缺少约束：{required}")
-        if len(sheet.items) != GRID_CELL_COUNT:
-            errors.append(f"{sheet.id} 必须包含 {GRID_CELL_COUNT} 个物品")
+        if not sheet.prompt.strip():
+            errors.append(f"{sheet.id} 提示词不能为空")
+        if not 1 <= len(sheet.items) <= GRID_CELL_COUNT:
+            errors.append(
+                f"{sheet.id} 必须包含 1..{GRID_CELL_COUNT} 个物品，"
+                f"实际为 {len(sheet.items)}"
+            )
         indices = [item.cell_index for item in sheet.items]
-        if sorted(indices) != list(range(GRID_CELL_COUNT)):
-            errors.append(f"{sheet.id} 的宫格索引必须覆盖 0..{GRID_CELL_COUNT - 1}")
-        category_counts = {key: 0 for key in CATEGORY_LABELS}
+        if any(not isinstance(index, int) or isinstance(index, bool) for index in indices):
+            errors.append(f"{sheet.id} 的宫格索引必须是整数")
+        else:
+            if any(index < 0 or index >= GRID_CELL_COUNT for index in indices):
+                errors.append(
+                    f"{sheet.id} 的宫格索引必须位于 0..{GRID_CELL_COUNT - 1}"
+                )
+            if len(set(indices)) != len(indices):
+                errors.append(f"{sheet.id} 的宫格索引不能重复")
+        for category, label in sheet.category_labels:
+            try:
+                validate_category_slug(category)
+            except ValueError as exc:
+                errors.append(f"{sheet.id} 分类标签无效：{exc}")
+            if not isinstance(label, str) or not label.strip():
+                errors.append(f"{sheet.id} 分类 {category!r} 的显示名称不能为空")
+        if not isinstance(sheet.append_prompt_suffix, bool):
+            errors.append(f"{sheet.id} append_prompt_suffix 必须是布尔值")
         for item in sheet.items:
             if item.id in item_ids:
                 errors.append(f"物品 ID 重复：{item.id}")
             item_ids.add(item.id)
-            if item.category not in CATEGORY_LABELS:
-                errors.append(f"{item.id} 使用未知分类：{item.category}")
-            else:
-                category_counts[item.category] += 1
-        if category_counts != {"weapons": 3, "equipment": 3, "items": 3}:
-            errors.append(
-                f"{sheet.id} 分类分布应为武器/装备/物品各 3，实际为 {category_counts}"
-            )
+            try:
+                validate_category_slug(item.category)
+            except ValueError as exc:
+                errors.append(f"{item.id} 分类无效：{exc}")
         if not 0 < sheet.margin_ratio < 0.2:
             errors.append(f"{sheet.id} 留白比例应在 0..0.2 之间")
         if not isinstance(sheet.final_size, int) or isinstance(sheet.final_size, bool):
@@ -197,6 +261,7 @@ __all__ = [
     "MIN_FINAL_SIZE",
     "GridItemSpec",
     "GridSheetSpec",
+    "effective_grid_prompt",
     "validate_grid_catalog",
     "validate_grid_sheets",
 ]

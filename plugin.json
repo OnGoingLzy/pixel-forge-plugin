@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "pixel-forge",
-  "version": "1.2.0",
-  "description": "Generate and verify 16×16–64×64 Minecraft-style pixel item packs from 3×3 grid references, with a unified per-project library and offline browser.",
+  "version": "1.3.0",
+  "description": "Generate and verify flexible 16×16–64×64 Minecraft-style pixel item packs with sparse category-agnostic grids and a unified per-project library.",
   "author": {
     "name": "Pixel Forge"
   },

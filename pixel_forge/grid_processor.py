@@ -235,14 +235,14 @@ def process_grid_item(
         english_name=item.english_name,
         category=item.category,
         archetype=item.archetype,
-        theme="minecraft_magic_16",
+        theme=f"minecraft_magic_{sheet.final_size}",
         scale=1,
         description=(
             f"由「{sheet.name}」第 {item.row + 1} 行第 {item.column + 1} 列裁切处理，"
             f"采用 Minecraft 风格、{sheet.palette_colors} 色有限色板与 "
             f"{sheet.final_size}×{sheet.final_size} 像素输出。"
         ),
-        tags=(*item.tags, "Minecraft", "16px"),
+        tags=(*item.tags, "Minecraft", f"{sheet.final_size}px"),
         sparkles=0,
     )
     return ProcessedGridAsset(

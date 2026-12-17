@@ -14,7 +14,12 @@ from typing import Any, Callable
 
 from PIL import Image, ImageDraw
 
-from .catalog import CATEGORY_LABELS, AssetSpec
+from .catalog import (
+    AssetSpec,
+    category_label_for,
+    resolve_category_colors,
+    resolve_category_labels,
+)
 from .generator import (
     MAX_SIZE,
     MIN_SIZE,
@@ -29,6 +34,7 @@ from .grid_catalog import (
     GRID_ROWS,
     GRID_SHEETS,
     GridSheetSpec,
+    effective_grid_prompt,
     validate_grid_sheets,
 )
 from .grid_processor import ProcessedGridAsset, process_grid_item
@@ -104,9 +110,13 @@ def _load_artifact(
     if not isinstance(metadata, dict):
         raise ValueError(f"九宫格元数据顶层不是对象：{metadata_path}")
     recorded_prompt = metadata.get("prompt")
+    accepted_prompts = {
+        sheet.prompt.strip(),
+        effective_grid_prompt(sheet).strip(),
+    }
     if (
         isinstance(recorded_prompt, str)
-        and recorded_prompt.strip() != sheet.prompt.strip()
+        and recorded_prompt.strip() not in accepted_prompts
     ):
         raise ValueError(
             f"九宫格 {sheet.id} 的已有元数据提示词与当前计划不一致：{metadata_path}。"
@@ -198,7 +208,7 @@ def generate_grid_references(
         staging_metadata.unlink(missing_ok=True)
         try:
             ImageGenerationClient(provider).generate(
-                sheet.prompt,
+                effective_grid_prompt(sheet),
                 staging_path,
                 size="1K",
             )
@@ -462,7 +472,7 @@ def build_grid_pack(
 ) -> dict[str, Any]:
     """增量更新项目级统一九宫格素材库并重建唯一的离线浏览器。
 
-    同一 sheet ID 会替换它原有的 9 件素材，其他 sheet 保持不动。显式设置
+    同一 sheet ID 会替换它声明的全部素材（最多 9 件），其他 sheet 保持不动。显式设置
     ``reset=True`` 才会清空目标库后仅生成当前计划；``force`` 为旧版参数兼容保留，
     在统一库模式下不再删除无关素材。
     """
@@ -573,6 +583,8 @@ def build_grid_pack(
 
         for artifact in source_artifacts:
             sheet = artifact.sheet
+            sheet_category_labels = sheet.category_label_map()
+            effective_prompt = effective_grid_prompt(sheet)
             copied_image = grids_out / artifact.image_path.name
             copied_metadata = grids_out / artifact.metadata_path.name
             shutil.copy2(artifact.image_path, copied_image)
@@ -590,6 +602,9 @@ def build_grid_pack(
                     "english_name": sheet.english_name,
                     "description": sheet.description,
                     "prompt": sheet.prompt,
+                    "effective_prompt": effective_prompt,
+                    "category_labels": sheet_category_labels,
+                    "append_prompt_suffix": sheet.append_prompt_suffix,
                     "provider": artifact.metadata.get("provider", "unknown"),
                     "adapter": artifact.metadata.get("adapter", "unknown"),
                     "endpoint": artifact.metadata.get("endpoint", ""),
@@ -612,6 +627,10 @@ def build_grid_pack(
                                 "item_id": item.id,
                                 "name": item.name,
                                 "category": item.category,
+                                "category_label": category_label_for(
+                                    item.category,
+                                    sheet_category_labels,
+                                ),
                             }
                             for item in sheet.items
                         ],
@@ -636,7 +655,10 @@ def build_grid_pack(
                         "name": item.name,
                         "english_name": item.english_name,
                         "category": item.category,
-                        "category_label": CATEGORY_LABELS[item.category],
+                        "category_label": category_label_for(
+                            item.category,
+                            sheet_category_labels,
+                        ),
                         "archetype": item.archetype,
                         "theme": f"grid_{sheet.final_size}",
                         "theme_label": "Minecraft 魔法",
@@ -671,6 +693,7 @@ def build_grid_pack(
                                 processed.source_height,
                             ],
                             "prompt": sheet.prompt,
+                            "effective_prompt": effective_prompt,
                         },
                         "grid": {
                             "sheet_id": sheet.id,
@@ -745,6 +768,41 @@ def build_grid_pack(
                 )
                 asset_records.extend(existing_assets_by_sheet.get(sheet_id, []))
         by_category = Counter(record["category"] for record in asset_records)
+        observed_categories: list[str] = []
+        for record in asset_records:
+            category = str(record["category"])
+            if category not in observed_categories:
+                observed_categories.append(category)
+        declared_category_labels: dict[str, str] = {}
+        if existing_manifest is not None:
+            raw_existing_labels = existing_manifest.get("category_labels")
+            if isinstance(raw_existing_labels, dict):
+                declared_category_labels.update(
+                    {
+                        str(key): str(value)
+                        for key, value in raw_existing_labels.items()
+                        if isinstance(value, str) and value.strip()
+                    }
+                )
+        for sheet in all_sheets:
+            declared_category_labels.update(sheet.category_label_map())
+        category_labels = resolve_category_labels(
+            observed_categories,
+            declared_category_labels,
+        )
+        for record in asset_records:
+            record["category_label"] = category_labels[str(record["category"])]
+        existing_category_colors = (
+            existing_manifest.get("category_colors")
+            if existing_manifest is not None
+            else None
+        )
+        category_colors = resolve_category_colors(
+            tuple(category_labels),
+            existing_category_colors
+            if isinstance(existing_category_colors, dict)
+            else None,
+        )
 
         from . import __version__
 
@@ -800,12 +858,15 @@ def build_grid_pack(
                 "references": sheet_records,
                 "contact_sheet": reference_preview.relative_to(staging).as_posix(),
             },
+            "category_labels": category_labels,
+            "category_colors": category_colors,
             "totals": {
                 "assets": len(asset_records),
                 "references": len(sheet_records),
                 "grid_sheets": len(sheet_records),
                 "by_category": {
-                    key: by_category[key] for key in CATEGORY_LABELS
+                    key: by_category.get(key, 0)
+                    for key in category_labels
                 },
             },
             "assets": asset_records,

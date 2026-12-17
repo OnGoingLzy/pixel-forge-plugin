@@ -1,5 +1,10 @@
 {
   "schema_version": 1,
+  "category_labels": {
+    "weapons": "武器",
+    "equipment": "装备",
+    "items": "物品"
+  },
   "sheets": [
     {
       "id": "celestial_traveler",
@@ -12,6 +17,7 @@
       "margin_ratio": 0.1,
       "add_outline": true,
       "final_size": 64,
+      "append_prompt_suffix": true,
       "items": [
         {
           "id": "sunwheel_blade",

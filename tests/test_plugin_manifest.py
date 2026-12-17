@@ -87,6 +87,8 @@ def _write_single_sheet_plan(path: Path, sheet) -> None:
                 "margin_ratio": sheet.margin_ratio,
                 "add_outline": sheet.add_outline,
                 "final_size": sheet.final_size,
+                "category_labels": dict(sheet.category_labels),
+                "append_prompt_suffix": sheet.append_prompt_suffix,
                 "items": [
                     {
                         "id": item.id,
@@ -144,6 +146,8 @@ class PluginManifestTests(unittest.TestCase):
         self.assertIn("grid-build", skill_text)
         self.assertIn("grid-process", skill_text)
         self.assertIn("ARK_API_KEY", skill_text)
+        self.assertIn("category_labels", skill_text)
+        self.assertIn("1..9", skill_text)
         metadata = (skill_dir / "agents" / "openai.yaml").read_text(encoding="utf-8")
         self.assertIn('display_name: "Pixel Asset Forge"', metadata)
         self.assertIn("$pixel-asset-forge", metadata)

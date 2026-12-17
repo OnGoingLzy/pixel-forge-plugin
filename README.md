@@ -4,8 +4,10 @@
 
 ## 插件能力
 
-- 每张模型参考图固定生成 3×3 共 9 个物品，默认使用 1K 分辨率。
+- 每次模型参考图使用一张 3×3 九宫格，每张可声明 1～9 个物品并支持稀疏格映射，默认使用 1K 分辨率。
 - 每张九宫格通过 `final_size` 独立配置 `16×16` 到 `64×64` 正方形输出。
+- 分类数量和配比完全自由，支持 `consumables`、`materials` 等自定义分类及中文显示名称。
+- 提示词只需描述创意内容；生图前会按需补齐网格、透明背景、Minecraft 风格、像素尺寸、无文字和水印等技术约束。
 - 同时兼容原生透明 RGBA 与不透明纯色背景。
 - 固定三等分裁切，随后执行主体裁切、连通域过滤、有限色量化和目标尺寸 RGBA 输出。
 - 自动生成图集、总览图、离线浏览器、`manifest.json` 和参考图哈希记录。
@@ -105,7 +107,7 @@ python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
 
 - 每次 `grid-process` 或 `grid-build` 默认按九宫格 ID 增量更新；不必再传 `--out` 或 `--force`。
 - 新九宫格 ID 会追加到现有素材库；整库的分类图集、总览图、`catalog.html` 和清单会自动重建。
-- 同一九宫格 ID 再次处理时，只替换该九宫格对应的 9 件素材，其他九宫格继续保留。
+- 同一九宫格 ID 再次处理时，只替换该九宫格声明的素材，其他九宫格继续保留。
 - 不同九宫格出现重复素材 ID 时会在写入前报错，已有素材库保持不变。
 - 已有参考图的提示词与当前计划不一致时会拒绝复用，避免统一参考图目录中的同名文件串图。
 - 输出先在暂存目录完整构建并通过校验，再替换当前统一库；中途失败不会破坏旧库。
@@ -121,6 +123,61 @@ python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
 ```
 
 `grid-process --reset` / `grid-build --reset` 会明确清空目标输出库并只生成当前计划；日常追加素材不需要使用它。
+
+## 灵活计划约束
+
+自定义计划不再要求每张九宫格固定“3 武器 + 3 装备 + 3 物品”。例如两张九宫格共 18 件素材时，可以直接配置为 17 个物品和 1 个装备，也可以只声明其中几格：
+
+```json
+{
+  "schema_version": 1,
+  "category_labels": {
+    "consumables": "丹药",
+    "materials": "材料"
+  },
+  "sheets": [
+    {
+      "id": "pills",
+      "name": "丹药九宫格",
+      "english_name": "Pills Grid",
+      "description": "两枚炼丹主题物品。",
+      "prompt": "绘制两枚修仙丹药，金色与青玉色，轮廓清晰。",
+      "append_prompt_suffix": true,
+      "outline_hex": "#17131f",
+      "palette_colors": 16,
+      "margin_ratio": 0.08,
+      "add_outline": true,
+      "final_size": 32,
+      "items": [
+        {
+          "id": "foundation_pill",
+          "name": "筑基丹",
+          "english_name": "Foundation Pill",
+          "category": "consumables",
+          "archetype": "pill",
+          "tags": ["修仙", "丹药"],
+          "cell_index": 0
+        },
+        {
+          "id": "spirit_pill",
+          "name": "聚灵丹",
+          "english_name": "Spirit Pill",
+          "category": "consumables",
+          "archetype": "pill",
+          "tags": ["修仙", "丹药"],
+          "cell_index": 4
+        }
+      ]
+    }
+  ]
+}
+```
+
+- 每张 `items` 允许 1～9 项，`cell_index` 在 `0..8` 内唯一即可，不必填满九格。
+- 类别只作为分组和筛选维度，允许任意数量配比；不要求任何内置分类必须出现。
+- 分类 ID 使用小写字母、数字、短横线和下划线；显示名称通过顶层或单张九宫格的 `category_labels` 配置。
+- 自定义分类会同步出现在 `sprites/`、`sheets/`、总览图、清单和 `catalog.html` 的筛选项中。
+- `append_prompt_suffix: false` 可关闭自动技术约束补齐；提示词长度改由实际模型供应商限制。
 
 ## API Key 和模型配置位置
 

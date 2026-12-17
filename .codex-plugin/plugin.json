@@ -1,7 +1,7 @@
 {
   "name": "pixel-forge",
-  "version": "1.2.0",
-  "description": "Generate and verify 16×16–64×64 Minecraft-style pixel item packs from 3×3 grid references, with a unified per-project library and offline browser.",
+  "version": "1.3.0",
+  "description": "Generate and verify flexible 16×16–64×64 Minecraft-style pixel item packs with sparse category-agnostic grids and a unified per-project library.",
   "author": {
     "name": "Pixel Forge"
   },
@@ -22,7 +22,7 @@
   "interface": {
     "displayName": "Pixel Forge",
     "shortDescription": "Generate 16×16–64×64 sprites from 3×3 grids",
-    "longDescription": "Generate cost-efficient 3×3 reference sheets through configurable image model providers, crop them with deterministic Python processing, and verify transparent 16×16–64×64 PNG game assets. Repeated plans incrementally update one unified project library, shared atlas, manifest, and offline catalog.",
+    "longDescription": "Generate cost-efficient 3×3 reference sheets with arbitrary category mixes and sparse 1–9 item layouts, automatically complete prompt constraints, crop deterministic transparent 16×16–64×64 PNG assets, and incrementally maintain one unified project library, atlas, manifest, and dynamic offline catalog.",
     "developerName": "Pixel Forge",
     "category": "Developer Tools",
     "capabilities": [

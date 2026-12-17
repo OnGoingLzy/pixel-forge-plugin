@@ -25,7 +25,11 @@ from .ark_client import (
     ArkAPIError,
     ArkImageClient,
 )
-from .catalog import CATEGORY_LABELS
+from .catalog import (
+    CATEGORY_LABELS,
+    resolve_category_colors,
+    resolve_category_labels,
+)
 from .generator import (
     MAX_SIZE,
     MIN_SIZE,
@@ -440,6 +444,11 @@ def build_ai_pack(
             "max_height": MAX_SIZE,
             "note": "每个处理素材的宽高均在 16 到 64 像素之间",
         },
+        "category_labels": resolve_category_labels(
+            tuple(CATEGORY_LABELS),
+            CATEGORY_LABELS,
+        ),
+        "category_colors": resolve_category_colors(tuple(CATEGORY_LABELS)),
         "source": {
             "provider": "volcengine-ark",
             "endpoint": DEFAULT_ARK_ENDPOINT,

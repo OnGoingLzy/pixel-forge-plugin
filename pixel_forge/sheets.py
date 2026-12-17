@@ -8,7 +8,11 @@ from typing import Any, Protocol
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .catalog import CATEGORY_LABELS, AssetSpec
+from .catalog import (
+    AssetSpec,
+    resolve_category_colors,
+    resolve_category_labels,
+)
 
 
 class SpriteAsset(Protocol):
@@ -18,6 +22,7 @@ class SpriteAsset(Protocol):
     image: Image.Image
     logical_width: int
     logical_height: int
+
 
 SHEET_CELL_SIZE = 64
 CATEGORY_COLUMNS = 6
@@ -30,11 +35,33 @@ CONTACT_CHECK_B = "#333029"
 CONTACT_TEXT = "#f3ead8"
 CONTACT_MUTED = "#aaa18f"
 CONTACT_LINE = "#3b372f"
-CATEGORY_ACCENTS = {
-    "weapons": "#ef7056",
-    "equipment": "#5bc1b3",
-    "items": "#e4b34c",
-}
+
+
+def _category_layout(
+    rendered_assets: list[SpriteAsset],
+    manifest: dict[str, Any] | None = None,
+) -> tuple[dict[str, str], list[str], dict[str, str]]:
+    observed: list[str] = []
+    for rendered in rendered_assets:
+        category = rendered.spec.category
+        if category not in observed:
+            observed.append(category)
+    raw_labels = (manifest or {}).get("category_labels")
+    raw_colors = (manifest or {}).get("category_colors")
+    labels = resolve_category_labels(
+        tuple(observed),
+        raw_labels if isinstance(raw_labels, dict) else None,
+    )
+    colors = resolve_category_colors(
+        tuple(labels),
+        raw_colors if isinstance(raw_colors, dict) else None,
+    )
+    present = [
+        category
+        for category in labels
+        if any(rendered.spec.category == category for rendered in rendered_assets)
+    ]
+    return labels, present, colors
 
 
 def _build_sprite_sheet(
@@ -114,9 +141,18 @@ def _fit_integer_scale(width: int, height: int, max_width: int, max_height: int)
 def build_contact_sheet(
     destination: Path,
     rendered_assets: list[SpriteAsset],
+    category_labels: dict[str, str] | None = None,
+    category_colors: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """生成带分类、名称与尺寸信息的总览 PNG。"""
 
+    labels, categories, colors = _category_layout(
+        rendered_assets,
+        {
+            "category_labels": category_labels or {},
+            "category_colors": category_colors or {},
+        },
+    )
     columns = 8
     gap = 14
     margin = 48
@@ -134,13 +170,13 @@ def build_contact_sheet(
             )
             / columns
         )
-        for category in CATEGORY_LABELS
+        for category in categories
     )
     height = (
         title_height
         + total_rows * card_height
         + max(0, total_rows - 1) * gap
-        + 3 * category_gap
+        + len(categories) * category_gap
         + margin
         + 36
     )
@@ -157,17 +193,19 @@ def build_contact_sheet(
     draw.text((margin, 28), "PIXEL FORGE", fill=CONTACT_TEXT, font=_load_font(12, bold=True))
     draw.text((margin, 48), "像素素材总览", fill=CONTACT_TEXT, font=title_font)
     subtitle = (
-        f"{len(rendered_assets)} 件透明 PNG  ·  武器 / 装备 / 物品  ·  "
+        f"{len(rendered_assets)} 件透明 PNG  ·  {len(categories)} 个分类  ·  "
         "宽高 16–64 px  ·  最近邻像素网格"
     )
     draw.text((margin, 94), subtitle, fill=CONTACT_MUTED, font=subtitle_font)
 
-    # 顶部三色分类标记。
+    # 顶部分类标记；分类很多时只绘制能完整容纳的部分。
     legend_x = width - margin
-    for category in reversed(tuple(CATEGORY_LABELS)):
-        label = CATEGORY_LABELS[category]
-        accent = CATEGORY_ACCENTS[category]
+    for category in reversed(categories):
+        label = labels[category]
+        accent = colors[category]
         label_width = _text_width(draw, label, subtitle_font)
+        if legend_x - label_width - 45 < margin + 360:
+            break
         legend_x -= label_width
         draw.text((legend_x, 75), label, fill=CONTACT_TEXT, font=subtitle_font)
         legend_x -= 16
@@ -175,13 +213,14 @@ def build_contact_sheet(
         legend_x -= 22
 
     y = title_height
-    for category, category_label in CATEGORY_LABELS.items():
+    for category in categories:
+        category_label = labels[category]
         category_assets = [
             rendered
             for rendered in rendered_assets
             if rendered.spec.category == category
         ]
-        accent = CATEGORY_ACCENTS[category]
+        accent = colors[category]
         draw.rectangle((margin, y + 3, margin + 5, y + 20), fill=accent)
         draw.text(
             (margin + 14, y),
@@ -262,7 +301,13 @@ def build_sheets_and_preview(
 
     sheets_dir = output / "sheets"
     sheets_dir.mkdir(parents=True, exist_ok=True)
-    categories = tuple(CATEGORY_LABELS)
+    labels, present_categories, colors = _category_layout(
+        rendered_assets,
+        manifest,
+    )
+    manifest["category_labels"] = labels
+    manifest["category_colors"] = colors
+    categories = tuple(present_categories)
     for category in categories:
         subset = [
             rendered
@@ -282,7 +327,12 @@ def build_sheets_and_preview(
     )
 
     contact_path = output / "contact-sheet.png"
-    contact_meta = build_contact_sheet(contact_path, rendered_assets)
+    contact_meta = build_contact_sheet(
+        contact_path,
+        rendered_assets,
+        labels,
+        colors,
+    )
     manifest["preview"]["contact_sheet"] = contact_meta["file"]
     manifest["preview"]["contact_sheet_size"] = {
         "width": contact_meta["width"],

@@ -143,7 +143,7 @@ def _build_parser() -> argparse.ArgumentParser:
     grid_generate.add_argument(
         "--only",
         default="",
-        help="仅处理指定九宫格 ID：arcane_workshop 或 mystic_vault",
+        help="仅处理逗号分隔的九宫格 ID，例如 weapons_grid,equipment_grid",
     )
     grid_generate.add_argument(
         "--plan",
@@ -230,7 +230,7 @@ def _build_parser() -> argparse.ArgumentParser:
     grid_build.add_argument(
         "--refresh-refs",
         action="store_true",
-        help="重新生成两张九宫格，会产生新的接口费用",
+        help="重新生成当前计划已有的九宫格，会产生新的接口费用",
     )
     grid_build.add_argument(
         "--force",

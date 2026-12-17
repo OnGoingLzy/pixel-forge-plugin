@@ -15,7 +15,14 @@ from typing import Any
 from PIL import Image
 
 from . import __version__
-from .catalog import CATALOG, CATEGORY_LABELS, AssetSpec
+from .catalog import (
+    CATALOG,
+    CATEGORY_LABELS,
+    AssetSpec,
+    is_valid_category_slug,
+    resolve_category_colors,
+    resolve_category_labels,
+)
 from .palette import Palette, get_theme
 from .templates_equipment import EQUIPMENT_TEMPLATES
 from .templates_items import ITEM_TEMPLATES
@@ -332,6 +339,11 @@ def build_pack(out_dir: str | Path, force: bool = False) -> dict[str, Any]:
             "max_height": MAX_SIZE,
             "note": "每个素材的宽高均在 16 到 64 像素之间",
         },
+        "category_labels": resolve_category_labels(
+            tuple(CATEGORY_LABELS),
+            CATEGORY_LABELS,
+        ),
+        "category_colors": resolve_category_colors(tuple(CATEGORY_LABELS)),
         "totals": {
             "assets": len(asset_records),
             "by_category": {
@@ -397,7 +409,7 @@ def verify_pack(pack_dir: str | Path) -> VerificationResult:
             errors.append(f"素材 ID 重复：{asset_id}")
         seen_ids.add(asset_id)
         category = asset.get("category")
-        if category not in CATEGORY_LABELS:
+        if not is_valid_category_slug(category):
             errors.append(f"{label} 分类非法：{category}")
         else:
             category_counts[category] += 1
@@ -448,12 +460,17 @@ def verify_pack(pack_dir: str | Path) -> VerificationResult:
             errors.append(f"{label} 无法读取 PNG：{exc}")
 
     declared_counts = manifest.get("totals", {}).get("by_category", {})
-    for category in CATEGORY_LABELS:
-        if declared_counts.get(category) != category_counts[category]:
-            errors.append(
-                f"分类 {category} 计数不一致：清单 {declared_counts.get(category)}，"
-                f"实际 {category_counts[category]}"
-            )
+    if not isinstance(declared_counts, dict):
+        errors.append("清单 totals.by_category 不是对象")
+    else:
+        categories_to_check = set(declared_counts) | set(category_counts)
+        for category in sorted(categories_to_check):
+            declared = declared_counts.get(category, 0)
+            actual = category_counts[category]
+            if declared != actual:
+                errors.append(
+                    f"分类 {category} 计数不一致：清单 {declared}，实际 {actual}"
+                )
 
     sprite_root = root / "sprites"
     physical_files = {
@@ -594,8 +611,9 @@ def manifest_summary(manifest: dict[str, Any]) -> str:
     """生成适合命令行展示的简短摘要。"""
 
     totals = manifest["totals"]
+    category_labels = manifest.get("category_labels") or CATEGORY_LABELS
     categories = "，".join(
-        f"{CATEGORY_LABELS[key]} {value} 件"
+        f"{category_labels.get(key, CATEGORY_LABELS.get(key, key))} {value} 件"
         for key, value in totals["by_category"].items()
     )
     return f"共 {totals['assets']} 件素材（{categories}）"

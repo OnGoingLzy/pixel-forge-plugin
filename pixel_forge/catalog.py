@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from typing import Mapping
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,92 @@ CATEGORY_LABELS: dict[str, str] = {
     "equipment": "装备",
     "items": "物品",
 }
+
+CATEGORY_SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+DEFAULT_CATEGORY_COLORS: dict[str, str] = {
+    "weapons": "#ef7056",
+    "equipment": "#5bc1b3",
+    "items": "#e4b34c",
+}
+CUSTOM_CATEGORY_COLORS: tuple[str, ...] = (
+    "#8f86f3",
+    "#d979b9",
+    "#6fa8e8",
+    "#9ac85a",
+    "#e59a54",
+    "#60c8d8",
+    "#c68de2",
+    "#d6c15f",
+)
+
+
+def is_valid_category_slug(value: object) -> bool:
+    """分类 ID 必须可安全用作跨平台目录名。"""
+
+    return isinstance(value, str) and bool(CATEGORY_SLUG_PATTERN.fullmatch(value))
+
+
+def validate_category_slug(value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("分类 ID 不能为空")
+    normalized = value.strip()
+    if not CATEGORY_SLUG_PATTERN.fullmatch(normalized):
+        raise ValueError(
+            f"分类 ID {normalized!r} 非法：仅允许小写字母、数字、短横线和下划线，"
+            "且必须以字母或数字开头"
+        )
+    return normalized
+
+
+def category_label_for(
+    category: str,
+    declared: Mapping[str, str] | None = None,
+) -> str:
+    validate_category_slug(category)
+    if declared and declared.get(category):
+        return str(declared[category])
+    return CATEGORY_LABELS.get(category, category)
+
+
+def resolve_category_labels(
+    categories: list[str] | tuple[str, ...],
+    declared: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """合并显式标签与当前实际分类，保留调用方给定顺序。"""
+
+    result: dict[str, str] = {}
+    for category, label in (declared or {}).items():
+        slug = validate_category_slug(category)
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError(f"分类 {slug} 的显示名称不能为空")
+        result[slug] = label.strip()
+    for category in categories:
+        slug = validate_category_slug(category)
+        if slug not in result:
+            result[slug] = CATEGORY_LABELS.get(slug, slug)
+    return result
+
+
+def resolve_category_colors(
+    categories: list[str] | tuple[str, ...],
+    existing: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """为任意分类生成稳定颜色；优先保留清单中已有颜色。"""
+
+    result: dict[str, str] = {}
+    for category in categories:
+        slug = validate_category_slug(category)
+        if existing and isinstance(existing.get(slug), str):
+            result[slug] = existing[slug]
+        elif slug in DEFAULT_CATEGORY_COLORS:
+            result[slug] = DEFAULT_CATEGORY_COLORS[slug]
+        else:
+            score = sum(
+                (index + 1) * ord(char)
+                for index, char in enumerate(slug)
+            )
+            result[slug] = CUSTOM_CATEGORY_COLORS[score % len(CUSTOM_CATEGORY_COLORS)]
+    return result
 
 
 CATALOG: tuple[AssetSpec, ...] = (
