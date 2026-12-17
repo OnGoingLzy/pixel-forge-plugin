@@ -32,6 +32,18 @@ pixel-forge-plugin/
 └─ tests/
 ```
 
+## 从 GitHub 安装
+
+支持 `.agents/plugins/marketplace.json` 的 Codex / Agent Plugins 客户端可以直接把 Git 仓库作为插件市场：
+
+```powershell
+codex plugin marketplace add OnGoingLzy/pixel-forge-plugin
+# 或完整 URL
+codex plugin marketplace add https://github.com/OnGoingLzy/pixel-forge-plugin.git
+
+codex plugin add pixel-forge@pixel-forge
+```
+
 ## 本地安装
 
 在项目根目录执行：
