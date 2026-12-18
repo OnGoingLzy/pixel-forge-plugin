@@ -1,8 +1,8 @@
 interface:
   display_name: "Pixel Asset Forge"
-  short_description: "Generate verified 16×16–64×64 pixel packs from 3×3 grids"
+  short_description: "Generate verified pixel art from configurable model grids"
   brand_color: "#5BC1B3"
-  default_prompt: "Use $pixel-asset-forge to generate and verify a Minecraft-style 16×16–64×64 pixel asset pack from 3×3 grid references."
+  default_prompt: "Use $pixel-asset-forge to design a prompt and generate a verified pixel-art pack in the style and layout I specify."
 policy:
   allow_implicit_invocation: true
 

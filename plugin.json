@@ -1,15 +1,18 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "pixel-forge",
-  "version": "1.3.0",
-  "description": "Generate and verify flexible 16×16–64×64 Minecraft-style pixel item packs with sparse category-agnostic grids and a unified per-project library.",
+  "version": "1.4.0",
+  "description": "Generate and verify user-defined pixel art from 1×1–6×6 model grids with sprite, scene, and tile modes, logical pixel scaling, and a unified project library.",
   "author": {
     "name": "Pixel Forge"
   },
   "license": "MIT",
   "keywords": [
     "pixel-art",
-    "minecraft",
+    "sprite",
+    "illustration",
+    "seamless-tiles",
+    "scene",
     "seedream",
     "openai",
     "gemini",

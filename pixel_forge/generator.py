@@ -379,8 +379,8 @@ def verify_pack(pack_dir: str | Path) -> VerificationResult:
     except (OSError, json.JSONDecodeError) as exc:
         return VerificationResult(False, 0, 0, (f"无法读取清单：{exc}",))
 
-    if manifest.get("schema_version") not in {1, 2, 3}:
-        errors.append("schema_version 必须为 1、2 或 3")
+    if manifest.get("schema_version") not in {1, 2, 3, 4}:
+        errors.append("schema_version 必须为 1、2、3 或 4")
     if "Bearer " in manifest_text or re.search(
         r"ark-[0-9a-f]{8}-[0-9a-f-]{20,}",
         manifest_text,
@@ -444,10 +444,16 @@ def verify_pack(pack_dir: str | Path) -> VerificationResult:
                 if not (MIN_SIZE <= width <= MAX_SIZE and MIN_SIZE <= height <= MAX_SIZE):
                     errors.append(f"{label} 尺寸 {width}x{height} 超出 16..64")
                 info = inspect_image(image)
-                if info["alpha_values"] != [0, 255]:
+                alpha_values = info["alpha_values"]
+                if alpha_values not in ([0, 255], [255]):
                     errors.append(
-                        f"{label} 透明通道应仅包含 0/255，实际为 {info['alpha_values']}"
+                        f"{label} Alpha 只能为透明的 0/255 或完全不透明的 255，"
+                        f"实际为 {alpha_values}"
                     )
+                if asset.get("alpha_values") not in (None, alpha_values):
+                    errors.append(f"{label} alpha_values 与清单不一致")
+                if asset.get("transparent_background") is False and alpha_values != [255]:
+                    errors.append(f"{label} 声明为不透明素材，但包含透明像素")
                 if info["bbox"] is None:
                     errors.append(f"{label} 为空白图像")
                 if info["bbox"] != asset.get("bbox"):

@@ -26,19 +26,32 @@ def _create_synthetic_grid(plan_path: Path, refs_dir: Path) -> None:
     sheet = sheets[0]
     refs_dir.mkdir(parents=True, exist_ok=True)
     size = 384
-    cell = size // 3
     canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
-    for index in range(9):
-        column = index % 3
-        row = index // 3
-        cx = column * cell + cell // 2
-        cy = row * cell + cell // 2
+    for index in range(sheet.cell_count):
+        row, column = sheet.position(index)
+        left = round(column * size / sheet.columns)
+        right = round((column + 1) * size / sheet.columns)
+        top = round(row * size / sheet.rows)
+        bottom = round((row + 1) * size / sheet.rows)
+        cx = (left + right) // 2
+        cy = (top + bottom) // 2
+        radius = max(10, min(right - left, bottom - top) // 5)
         color = (80 + index * 15, 110 + index * 7 % 100, 210 - index * 9, 255)
-        points = [(cx, cy - 38), (cx + 38, cy), (cx, cy + 38), (cx - 38, cy)]
+        points = [
+            (cx, cy - radius),
+            (cx + radius, cy),
+            (cx, cy + radius),
+            (cx - radius, cy),
+        ]
         draw.polygon(points, fill=(24, 22, 34, 255))
-        draw.ellipse((cx - 25, cy - 25, cx + 25, cy + 25), fill=color)
-        draw.rectangle((cx - 5, cy - 5, cx + 5, cy + 5), fill=(246, 220, 120, 255))
+        inner = max(5, radius * 2 // 3)
+        draw.ellipse((cx - inner, cy - inner, cx + inner, cy + inner), fill=color)
+        center = max(2, inner // 5)
+        draw.rectangle(
+            (cx - center, cy - center, cx + center, cy + center),
+            fill=(246, 220, 120, 255),
+        )
     image_path = refs_dir / f"{sheet.id}.png"
     canvas.save(image_path, format="PNG", optimize=True)
     digest = hashlib.sha256(image_path.read_bytes()).hexdigest()
@@ -87,6 +100,12 @@ def _write_single_sheet_plan(path: Path, sheet) -> None:
                 "margin_ratio": sheet.margin_ratio,
                 "add_outline": sheet.add_outline,
                 "final_size": sheet.final_size,
+                "logical_size": sheet.logical_size,
+                "columns": sheet.columns,
+                "rows": sheet.rows,
+                "content_mode": sheet.content_mode,
+                "style_preset": sheet.style_preset,
+                "reference_size": sheet.reference_size,
                 "category_labels": dict(sheet.category_labels),
                 "append_prompt_suffix": sheet.append_prompt_suffix,
                 "items": [
@@ -126,6 +145,8 @@ class PluginManifestTests(unittest.TestCase):
         )
         self.assertEqual(codex_manifest["name"], "pixel-forge")
         self.assertEqual(root_manifest["name"], "pixel-forge")
+        self.assertNotIn("Minecraft-style", codex_manifest["description"])
+        self.assertIn("1×1–6×6", codex_manifest["description"])
         self.assertEqual(codex_manifest["version"], root_manifest["version"])
         self.assertEqual(marketplace["name"], "pixel-forge")
         self.assertEqual(codex_manifest["skills"], "./skills/")
@@ -145,15 +166,24 @@ class PluginManifestTests(unittest.TestCase):
         self.assertTrue(skill_text.startswith("---\nname: pixel-asset-forge\n"))
         self.assertIn("grid-build", skill_text)
         self.assertIn("grid-process", skill_text)
-        self.assertIn("ARK_API_KEY", skill_text)
-        self.assertIn("category_labels", skill_text)
-        self.assertIn("1..9", skill_text)
+        self.assertIn("API Key", skill_text)
+        self.assertIn("1×1", skill_text)
+        self.assertIn("6×6", skill_text)
+        self.assertIn("content_mode", skill_text)
+        self.assertIn("prompt-patterns.md", skill_text)
+        self.assertIn("style-presets.md", skill_text)
+        self.assertIn("layout-check", skill_text)
+        self.assertIn("recommend-grid", skill_text)
         metadata = (skill_dir / "agents" / "openai.yaml").read_text(encoding="utf-8")
         self.assertIn('display_name: "Pixel Asset Forge"', metadata)
         self.assertIn("$pixel-asset-forge", metadata)
         self.assertTrue((skill_dir / "scripts" / "pixel_assets.py").is_file())
         self.assertTrue((skill_dir / "references" / "workflow.md").is_file())
         self.assertTrue((skill_dir / "references" / "prompt-patterns.md").is_file())
+        self.assertTrue((skill_dir / "references" / "style-presets.md").is_file())
+        workflow_text = (skill_dir / "references" / "workflow.md").read_text(encoding="utf-8")
+        self.assertIn("category_labels", workflow_text)
+        self.assertIn("logical_size", workflow_text)
 
     def test_example_plan_is_valid_and_covers_all_categories(self) -> None:
         sheets = load_grid_plan(EXAMPLE_PLAN)
@@ -165,6 +195,20 @@ class PluginManifestTests(unittest.TestCase):
             counts[item.category] += 1
         self.assertEqual(counts, {"weapons": 3, "equipment": 3, "items": 3})
         self.assertLessEqual(len(sheets[0].prompt), 300)
+
+    def test_example_plans_cover_sprite_scene_and_tile_modes(self) -> None:
+        examples = PLUGIN_ROOT / "examples"
+        sprite = load_grid_plan(examples / "grid-plan.example.json")[0]
+        scene = load_grid_plan(examples / "grid-plan-scene.example.json")[0]
+        tiles = load_grid_plan(examples / "grid-plan-tiles.example.json")[0]
+        self.assertEqual(sprite.content_mode, "sprite")
+        self.assertEqual(scene.content_mode, "scene")
+        self.assertEqual((scene.columns, scene.rows), (2, 2))
+        self.assertEqual((scene.final_size, scene.logical_size_value), (64, 32))
+        self.assertEqual(scene.style_preset, "stardew-valley")
+        self.assertEqual(tiles.content_mode, "tile")
+        self.assertEqual((tiles.columns, tiles.rows), (4, 4))
+        self.assertEqual((tiles.final_size, tiles.logical_size_value), (32, 16))
 
 
 class PluginWrapperTests(unittest.TestCase):
@@ -183,6 +227,65 @@ class PluginWrapperTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertIn("grid-build", result.stdout)
         self.assertIn("status", result.stdout)
+        self.assertIn("recommend-grid", result.stdout)
+        self.assertIn("layout-check", result.stdout)
+
+    def test_wrapper_processes_scene_example_and_layout_check(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            plan = PLUGIN_ROOT / "examples" / "grid-plan-scene.example.json"
+            refs = base / "refs"
+            out = base / "out"
+            _create_synthetic_grid(plan, refs)
+            env = {**os.environ, "PYTHONUTF8": "1"}
+            env.pop("ARK_API_KEY", None)
+            process = subprocess.run(
+                [
+                    sys.executable,
+                    str(WRAPPER),
+                    "grid-process",
+                    "--plan",
+                    str(plan),
+                    "--refs-dir",
+                    str(refs),
+                    "--out",
+                    str(out),
+                    "--reset",
+                ],
+                cwd=temp_dir,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                check=False,
+            )
+            self.assertEqual(process.returncode, 0, msg=process.stderr)
+            manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["schema_version"], 4)
+            self.assertEqual(manifest["totals"]["assets"], 4)
+            self.assertTrue(all(asset["processing"]["content_mode"] == "scene" for asset in manifest["assets"]))
+            self.assertTrue(all(asset["alpha_values"] == [255] for asset in manifest["assets"]))
+            layout = subprocess.run(
+                [
+                    sys.executable,
+                    str(WRAPPER),
+                    "layout-check",
+                    "--plan",
+                    str(plan),
+                    "--refs-dir",
+                    str(refs),
+                ],
+                cwd=temp_dir,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                check=False,
+            )
+            self.assertEqual(layout.returncode, 0, msg=layout.stdout + layout.stderr)
+            self.assertIn("O O", layout.stdout)
 
     def test_wrapper_processes_custom_plan_offline_and_verifies(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

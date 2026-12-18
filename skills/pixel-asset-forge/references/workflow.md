@@ -1,18 +1,14 @@
-# 工作流与项目计划格式
+# 工作流与宫格计划格式
 
-## 目录约定
-
-插件代码位于只读安装目录；素材输入和输出位于用户项目：
+## 项目目录
 
 ```text
 <project>/
-├─ grid-plan-a.json
-├─ grid-plan-b.json
+├─ grid-plan.json
 ├─ references/
 │  └─ seedream-grid/
-│     ├─ project_weapons.png / .json
-│     ├─ project_equipment.png / .json
-│     └─ project_items.png / .json
+│     ├─ sheet-id.png
+│     └─ sheet-id.json
 └─ dist/
    └─ grid-pixel-assets/
       ├─ sprites/
@@ -23,50 +19,100 @@
       └─ manifest.json
 ```
 
-## 项目级统一素材库
+默认沿用同一个项目级统一素材库；不同计划通过唯一 `sheet.id` 增量更新。只有明确需要隔离时才改变 `--refs-dir` / `--out`。
 
-- 同一项目的所有九宫格默认共用 `references/seedream-grid` 和 `dist/grid-pixel-assets`。
-- `grid-generate` 只向统一参考图目录补充缺失九宫格；已有同名参考图仅在提示词一致时复用。
-- `grid-process` / `grid-build` 默认增量更新统一输出库：新九宫格 ID 追加，同 ID 重新处理时只替换该九宫格声明的素材（1..9 件），其他素材全部保留。
-- 每次更新都会基于库内全部素材重建唯一的 `catalog.html`、分类图集、总集和总览图。
-- 只有用户明确要求独立素材库时，才传不同的 `--refs-dir` / `--out`。`--reset` 会清空目标输出并仅保留当前计划，属于显式重建操作。
-- 统一库内素材 ID 必须唯一；不同九宫格撞 ID 时会拒绝写入且不会破坏已有库。同一九宫格 ID 若要让全新提示词复用，应改用新 ID，或明确使用 `--refresh` / 独立目录。
+## 计划顶层字段
 
-## 自定义 `grid-plan.json`
+`schema_version` 固定为 `1`，1.3 的计划继续有效。顶层值可作为每张宫格的默认值。
 
-一个 plan 可以包含 1 到多张九宫格。每张可配置 `1..9` 个物品，`cell_index` 在 `0..8` 内唯一即可，不要求填满九格。分类没有数量配额，一个计划或统一库可以是任意分布，例如 17 个 `items` 与 1 个 `equipment`。
+| 字段 | 说明 | 默认值 |
+| --- | --- | --- |
+| `columns` / `rows` | 宫格行列，各 1..6 | `3` / `3` |
+| `grid_size` | 正方形宫格简写，整数 1..6 或 `"auto"` | 未设置 |
+| `auto_grid` | 布尔值；未显式指定行列时按条目数量推荐宫格 | `false` |
+| `content_mode` | `sprite`、`scene`、`tile` | `sprite` |
+| `final_size` | 最终正方形边长 16..64 | `16` |
+| `logical_size` | 逻辑像素边长，必须整除 `final_size`；`null` 表示等于最终尺寸 | `null` |
+| `reference_size` | 推荐参考图档位：`1K`、`1.5K`、`2K` | `1K` |
+| `style_preset` | 可选风格预设 ID，空字符串表示完全使用提示词 | `""` |
+| `palette_colors` | 有限色板颜色数 4..32 | `12` |
+| `margin_ratio` | `sprite` 模式主体周围留白 | `0.10` |
+| `add_outline` | `sprite` 模式是否自动补外轮廓；scene/tile 忽略 | `true` |
+| `outline_hex` | 自动轮廓颜色；默认 `#171622` | 有默认值 |
+| `append_prompt_suffix` | 是否补中性技术约束 | `true` |
+| `category_labels` | 分类 slug 到显示名称的映射 | 自动生成 |
+
+单张 `sheets[]` 可覆盖以上除 `grid_size` 简写语义相同的字段。
+
+## 内容模式
+
+### `sprite`
+
+- 透明背景，独立主体紧裁切，主体居中并留透明边距。
+- 支持透明 RGBA 与不透明纯色背景自动移除。
+- 可选有限色板和自动外轮廓。
+- 输出 Alpha 只包含 `0/255`。
+
+### `scene`
+
+- 每格是一幅完整正方形画面，保留背景和完整构图。
+- 不做主体紧裁切、背景色键移除或自动外轮廓。
+- 仅执行逻辑网格缩放、有限色板量化和最近邻输出。
+- 输出完全不透明，Alpha 为 `255`。
+
+### `tile`
+
+- 与 scene 一样保留整格内容，但提示词和元数据会强调可无缝平铺。
+- 不自动补轮廓，输出完全不透明。
+
+## 宫格与数量
+
+`recommend-grid --count N` 的推荐规则：
+
+| 数量 | 首张宫格 | 建议参考图 |
+| --- | --- | --- |
+| 1 | 1×1 | 1K |
+| 2–4 | 2×2 | 1K |
+| 5–9 | 3×3 | 1K |
+| 10–16 | 4×4 | 1K |
+| 17–25 | 5×5 | 1.5K |
+| 26–36 | 6×6 | 2K |
+| 37+ | 多张，每张最多 6×6 | 按每张规模 |
+
+1K 参考图的单格分辨率仍然足够输出 64×64，但 5×5/6×6 的主要风险是模型错序、漏画和跨格，而不是像素数量。6×6 应逐行写提示词并在生成后运行 `layout-check`。
+
+## 完整计划示例
 
 ```json
 {
   "schema_version": 1,
+  "grid_size": 2,
+  "content_mode": "scene",
+  "final_size": 64,
+  "logical_size": 32,
+  "reference_size": "1K",
+  "style_preset": "stardew-valley",
+  "palette_colors": 20,
+  "add_outline": false,
   "category_labels": {
-    "weapons": "武器",
-    "equipment": "装备",
-    "items": "物品",
-    "consumables": "丹药"
+    "scenes": "像素场景"
   },
   "sheets": [
     {
-      "id": "desert_artifacts",
-      "name": "沙漠秘宝九宫格",
-      "english_name": "Desert Artifacts Grid",
-      "description": "沙漠主题的 Minecraft 魔法装备。",
-      "prompt": "沙漠遗迹中的日轮主题修仙法宝，配色鲜明，轮廓清晰。",
-      "append_prompt_suffix": true,
-      "outline_hex": "#211a15",
-      "palette_colors": 12,
-      "margin_ratio": 0.1,
-      "add_outline": true,
-      "final_size": 64,
+      "id": "seasonal_cottages",
+      "name": "四季小屋",
+      "english_name": "Seasonal Cottages",
+      "description": "四幅完整像素房屋场景。",
+      "prompt": "由 agent 根据 prompt-patterns.md 设计的完整提示词",
       "items": [
         {
-          "id": "sun_blade",
-          "name": "日轮弯刀",
-          "english_name": "Sunwheel Blade",
-          "category": "consumables",
-          "archetype": "sword",
-          "subject": "日轮弯刀",
-          "tags": ["魔法", "武器"],
+          "id": "spring_cottage",
+          "name": "春日小屋",
+          "english_name": "Spring Cottage",
+          "category": "scenes",
+          "archetype": "scene",
+          "subject": "春日花园小屋",
+          "tags": ["春天", "房屋"],
           "cell_index": 0
         }
       ]
@@ -75,50 +121,31 @@
 }
 ```
 
-`items` 允许 1 到 9 项；`cell_index` 必须在 `0..8` 内且不能重复。未使用的格子不会生成素材。映射规则：
+`items` 必须有 1 到 `columns×rows` 项，`cell_index` 在容量内唯一。未使用的 `cell_index` 视为空单元格；提示词补全会列出已占用位置。
+
+## 映射与布局检查
+
+行优先索引：
 
 ```text
-0 1 2
-3 4 5
-6 7 8
+0 1 2 ...
+3 4 5 ...
+...
 ```
 
-如果模型改变了某个物品的位置，只需修改 `cell_index` 后重新运行 `grid-process`，不要因此再次调用模型。
-
-分类 ID 使用安全的小写 slug（字母、数字、短横线、下划线），显示名称由顶层或单张九宫格的 `category_labels` 提供。`category_labels` 可列出尚未使用的分类，它们会保留在清单元数据中，但浏览器只展示当前有素材的分类。
-
-## 处理语义
-
-- `prompt`：只需描述主题与创意内容。`append_prompt_suffix` 默认 `true`，生图前会按需补齐 3×3 网格、透明背景、Minecraft 风格、目标像素尺寸、无文字和无水印约束；设为 `false` 则原样发送。提示词长度交给具体模型供应商校验。
-- `final_size`：每张素材的正方形输出边长，必须是 16 到 64 的整数；默认 16。
-- `palette_colors`：常见 10 到 24；默认 12，可用范围 4 到 32。
-- `margin_ratio`：主体正方形画布四周留白比例；默认 0.1。
-- `add_outline`：是否在量化后补一格深色轮廓；默认 true。
-- `outline_hex`：补充轮廓的十六进制颜色。
-- `category`：安全的小写分类 slug。`weapons`、`equipment`、`items` 有内置中文名，其他分类可通过 `category_labels` 指定名称；分类数量和配比不限。
-- `category_labels`：可选对象，键为分类 slug，值为浏览器、总览图和图集使用的显示名称；顶层定义会应用到全部九宫格，单张九宫格内可覆盖。
-- `id`：九宫格 ID 和每个素材 ID 都必须在统一素材库范围内唯一，除非是有意重做同一九宫格。
-
-## 生成与复用
-
-- `grid-generate` 只请求缺失的九宫格；已经存在 PNG 和 JSON 的图会复用。
-- `--refresh` 或 `--refresh-refs` 会重新请求已有图并产生费用，必须得到明确授权。
-- `grid-process --plan grid-plan-a.json` 与后续 `grid-process --plan grid-plan-b.json` 默认写入同一个 `dist/grid-pixel-assets/catalog.html`。
-- `--force` 为旧命令兼容保留，只重建当前计划涉及的九宫格；不再清空其他已入库素材。
-- 不透明纯白底会走边界连通色键；原生透明图会直接按 Alpha 处理。
-- `grid-process`、`status`、`verify` 不访问网络。
-- 模型供应商、模型名称与 Key 不在 plan 中，而由 `~/.pixel-forge/config.json`、项目 `.pixel-forge/config.json` 或 `--config` 管理，详见 [model-config.md](model-config.md)。
-
-## 独立素材库
-
-仅当用户明确要求把某批素材分开时：
+模型顺序有偏差但主体完整时，修改 `cell_index` 后重新运行 `grid-process`，不要重新调用模型。4×4 以上可在处理前后运行：
 
 ```powershell
-python "<skill-dir>/scripts/pixel_assets.py" grid-process `
-  --plan plan.json `
-  --refs-dir references/isolated-grids `
-  --out dist/isolated-pixel-assets
+python "<skill-dir>/scripts/pixel_assets.py" layout-check --plan grid-plan.json
 ```
 
-也可以使用 `--reset` 清空默认输出库，但该操作会移除库内先前素材，必须确认用户确实要求替换。
+输出 `O`（已映射且有内容）、`!`（预期但空）、`?`（未映射但有内容）和 `.`（空），并附带 5×5/6×6 密度提示。
+
+## 离线处理与校验
+
+- `grid-generate`：只请求缺失参考图。
+- `grid-process`：只读本地参考图，更新统一素材库。
+- `status --show-prompts`：显示最终提示词、宫格、模式、尺寸、风格、调用数和库状态。
+- `layout-check`：检查占用矩阵、缺失格、额外内容、贴边主体。
+- `verify`：校验 PNG、Alpha、尺寸、逻辑缩放、哈希、清单、图集与引用。
 

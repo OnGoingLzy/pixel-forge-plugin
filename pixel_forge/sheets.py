@@ -193,8 +193,8 @@ def build_contact_sheet(
     draw.text((margin, 28), "PIXEL FORGE", fill=CONTACT_TEXT, font=_load_font(12, bold=True))
     draw.text((margin, 48), "像素素材总览", fill=CONTACT_TEXT, font=title_font)
     subtitle = (
-        f"{len(rendered_assets)} 件透明 PNG  ·  {len(categories)} 个分类  ·  "
-        "宽高 16–64 px  ·  最近邻像素网格"
+        f"{len(rendered_assets)} 件 PNG 素材  ·  {len(categories)} 个分类  ·  "
+        "宽高 16–64 px  ·  像素网格输出"
     )
     draw.text((margin, 94), subtitle, fill=CONTACT_MUTED, font=subtitle_font)
 
@@ -280,7 +280,7 @@ def build_contact_sheet(
         y += rows_in_category * card_height + max(0, rows_in_category - 1) * gap
         y += category_gap
 
-    footer = "Pixel Forge  ·  RGBA 8-bit  ·  透明背景  ·  最近邻像素输出"
+    footer = "Pixel Forge  ·  RGBA 8-bit  ·  最近邻像素输出"
     draw.text((margin, height - 36), footer, fill=CONTACT_MUTED, font=meta_font)
     canvas.save(destination, format="PNG", optimize=True)
     return {

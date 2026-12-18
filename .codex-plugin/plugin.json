@@ -1,14 +1,17 @@
 {
   "name": "pixel-forge",
-  "version": "1.3.0",
-  "description": "Generate and verify flexible 16×16–64×64 Minecraft-style pixel item packs with sparse category-agnostic grids and a unified per-project library.",
+  "version": "1.4.0",
+  "description": "Generate and verify user-defined pixel art from 1×1–6×6 model grids with sprite, scene, and tile modes, logical pixel scaling, and a unified project library.",
   "author": {
     "name": "Pixel Forge"
   },
   "license": "MIT",
   "keywords": [
     "pixel-art",
-    "minecraft",
+    "sprite",
+    "illustration",
+    "seamless-tiles",
+    "scene",
     "seedream",
     "openai",
     "gemini",
@@ -21,8 +24,8 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Pixel Forge",
-    "shortDescription": "Generate 16×16–64×64 sprites from 3×3 grids",
-    "longDescription": "Generate cost-efficient 3×3 reference sheets with arbitrary category mixes and sparse 1–9 item layouts, automatically complete prompt constraints, crop deterministic transparent 16×16–64×64 PNG assets, and incrementally maintain one unified project library, atlas, manifest, and dynamic offline catalog.",
+    "shortDescription": "Generate verified pixel art from 1×1–6×6 model grids",
+    "longDescription": "Design prompts and grid plans for user-defined pixel art, generate configurable 1×1–6×6 model references, process transparent sprites, opaque scenes, or seamless tiles at 16×16–64×64 with optional logical pixel scaling, and incrementally maintain one verified project library.",
     "developerName": "Pixel Forge",
     "category": "Developer Tools",
     "capabilities": [
@@ -31,9 +34,9 @@
       "Write"
     ],
     "defaultPrompt": [
-      "Generate an 18-item 16×16–64×64 Minecraft magic pack from two 3×3 grids.",
-      "Process existing 3×3 sprite grids into verified transparent PNG assets.",
-      "Create a custom pixel item pack from a project grid plan."
+      "Generate a pixel-art asset pack in the style, content, size, and grid I describe.",
+      "Turn a 2×2 or 4×4 model grid into verified sprite, scene, or tile PNGs.",
+      "Design a custom pixel-art grid plan and verify it with layout-check."
     ],
     "brandColor": "#5BC1B3",
     "composerIcon": "./assets/icon.png",

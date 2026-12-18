@@ -1,43 +1,48 @@
 # Pixel Forge Agent Plugin
 
-把 Seedream 3×3 九宫格参考图流水线封装为 Codex 插件。插件源码目录自包含 Python 包、技能入口、项目级 `--plan` 支持、测试、图标和本地 marketplace 清单。
+把“模型宫格参考图 → 确定性像素化 → 可验证 PNG 素材库”封装为 Codex / Agent Plugins 插件。
 
-## 插件能力
+主题、风格、内容和用途由用户决定。插件支持独立图标、精灵、角色、道具、像素房屋、完整场景、插画、无缝纹理等，不再默认限定 Minecraft 或游戏物品。
 
-- 每次模型参考图使用一张 3×3 九宫格，每张可声明 1～9 个物品并支持稀疏格映射，默认使用 1K 分辨率。
-- 每张九宫格通过 `final_size` 独立配置 `16×16` 到 `64×64` 正方形输出。
-- 分类数量和配比完全自由，支持 `consumables`、`materials` 等自定义分类及中文显示名称。
-- 提示词只需描述创意内容；生图前会按需补齐网格、透明背景、Minecraft 风格、像素尺寸、无文字和水印等技术约束。
-- 同时兼容原生透明 RGBA 与不透明纯色背景。
-- 固定三等分裁切，随后执行主体裁切、连通域过滤、有限色量化和目标尺寸 RGBA 输出。
-- 自动生成图集、总览图、离线浏览器、`manifest.json` 和参考图哈希记录。
-- 同一项目默认维护一个统一素材库：多次执行不同计划会增量合并素材，并重建同一个 `catalog.html`。
-- 支持项目级 `grid-plan.json`，自定义主题不需要修改插件安装目录。
-- 默认复用已有参考图，避免重复调用生图接口。
-- 支持 OpenAI Images 兼容接口、Gemini、Stability AI、Replicate 及任意兼容网关。
+## 当前能力
+
+- 宫格支持 `1×1` 至 `6×6`，可按数量推荐，也可由用户显式指定 `grid_size`、`columns`、`rows`。
+- 三种内容模式：`sprite` 透明独立主体、`scene` 保留背景的完整场景、`tile` 铺满整格的无缝纹理。
+- 输出尺寸 `16×16` 至 `64×64`，并支持独立 `logical_size` 制造粗颗粒大像素。
+- 可选风格预设，包括 Minecraft、星露谷、泰拉瑞亚、现代独立游戏、等距像素、Game Boy、手绘像素插画和 16-bit 经典像素；留空时完全由用户提示词决定。
+- agent 先根据 `prompt-patterns.md` 主动设计提示词；代码只补中性技术约束，不默认注入 Minecraft。
+- `recommend-grid` 按素材数量推荐宫格和参考图分辨率。
+- `layout-check` 离线生成占用矩阵，检测缺失格、额外内容、贴边主体和 5×5/6×6 风险。
+- 统一项目素材库、增量更新、图集、总览、离线浏览器、清单和完整校验。
+- 多供应商生图配置：OpenAI Images 兼容接口、Gemini、Stability AI、Replicate 等。
 
 ## 目录
 
 ```text
 pixel-forge-plugin/
-├─ .codex-plugin/plugin.json       # Codex 插件清单
+├─ .codex-plugin/plugin.json
 ├─ .agents/plugins/marketplace.json
-├─ plugin.json                     # agent-plugins 标准清单
-├─ commands/pixel-forge.toml       # 可选斜杠命令
-├─ pixel_forge/                    # 自包含 Python 实现
+├─ plugin.json
+├─ commands/pixel-forge.toml
+├─ pixel_forge/
 ├─ skills/pixel-asset-forge/
 │  ├─ SKILL.md
 │  ├─ agents/openai.yaml
 │  ├─ references/
+│  │  ├─ workflow.md
+│  │  ├─ prompt-patterns.md
+│  │  ├─ style-presets.md
+│  │  └─ model-config.md
 │  └─ scripts/pixel_assets.py
-├─ examples/grid-plan.example.json
+├─ examples/
 ├─ assets/
-└─ tests/
+├─ tests/
+└─ README.md
 ```
 
 ## 从 GitHub 安装
 
-支持 `.agents/plugins/marketplace.json` 的 Codex / Agent Plugins 客户端可以直接把 Git 仓库作为插件市场：
+支持 `.agents/plugins/marketplace.json` 的 Codex / Agent Plugins 客户端可以直接把仓库作为插件市场：
 
 ```powershell
 codex plugin marketplace add OnGoingLzy/pixel-forge-plugin
@@ -49,123 +54,73 @@ codex plugin add pixel-forge@pixel-forge
 
 ## 本地安装
 
-在项目根目录执行：
-
 ```powershell
 codex plugin marketplace add .\pixel-forge-plugin
 codex plugin add pixel-forge@pixel-forge
 ```
 
-安装后，技能会在用户请求像素物品包、Seedream 九宫格素材或 16×16 Minecraft 图标时自动出现，也可以通过 `$pixel-asset-forge` 明确调用。
+安装后可通过 `$pixel-asset-forge` 或 `/pixel-forge` 调用。
+
+## 典型工作流
+
+1. agent 理解用户的内容、风格、用途和数量。
+2. 选择 `sprite`、`scene` 或 `tile`。
+3. 使用用户指定宫格，或运行 `recommend-grid`。
+4. 阅读技能中的 `prompt-patterns.md`，由 agent 写出完整提示词和 `grid-plan.json`。
+5. 运行 `status --show-prompts` 检查最终提示词和预计调用数。
+6. 缺少参考图时运行 `grid-build`；已有参考图时只运行 `grid-process`。
+7. 4×4 以上运行 `layout-check` 并查看参考图。
+8. 运行 `verify` 并汇报成品浏览器和校验结果。
 
 ## 直接运行
 
-无需先安装插件，也可以直接用技能脚本：
-
 ```powershell
-$env:ARK_API_KEY = "<你的 Ark API Key>"
+$script = ".\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py"
 
-python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
-  config init
-
-python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
-  config show
-
-python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
-  status
-
-python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
-  grid-build `
-  --plan .\grid-plan-a.json `
-  --workers 2
-
-# 无需切换输出目录；第二个计划会增量合并，并保留第一套素材
-python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
-  grid-build `
-  --plan .\grid-plan-b.json `
-  --workers 2
-
-python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
-  verify dist/grid-pixel-assets
+python $script config init
+python $script config show
+python $script recommend-grid --count 20
+python $script status --plan grid-plan.json --show-prompts
+python $script grid-build --plan grid-plan.json --provider ark
+python $script grid-process --plan grid-plan.json
+python $script layout-check --plan grid-plan.json
+python $script verify dist/grid-pixel-assets
 ```
 
-## 项目级统一素材库
+## 示例计划
 
-默认情况下，同一项目只使用一套共享存储和一个离线分类浏览器：
+- [examples/grid-plan.example.json](examples/grid-plan.example.json)：3×3 Minecraft 魔法物品，64×64。
+- [examples/grid-plan-scene.example.json](examples/grid-plan-scene.example.json)：2×2 星露谷式四季房屋场景，32×32 逻辑像素放大到 64×64。
+- [examples/grid-plan-tiles.example.json](examples/grid-plan-tiles.example.json)：4×4 独立游戏风地块，16×16 逻辑像素放大到 32×32。
 
-```text
-<项目>/
-├─ references/seedream-grid/       # 所有九宫格参考图与元数据
-└─ dist/grid-pixel-assets/
-   ├─ sprites/                     # 所有分类素材
-   ├─ references/grids/            # 已入库参考图
-   ├─ sheets/                      # 分类图集与总图集
-   ├─ catalog.html                 # 唯一离线分类浏览器
-   ├─ contact-sheet.png            # 全部成品总览
-   └─ manifest.json                # 统一库清单
-```
-
-- 每次 `grid-process` 或 `grid-build` 默认按九宫格 ID 增量更新；不必再传 `--out` 或 `--force`。
-- 新九宫格 ID 会追加到现有素材库；整库的分类图集、总览图、`catalog.html` 和清单会自动重建。
-- 同一九宫格 ID 再次处理时，只替换该九宫格声明的素材，其他九宫格继续保留。
-- 不同九宫格出现重复素材 ID 时会在写入前报错，已有素材库保持不变。
-- 已有参考图的提示词与当前计划不一致时会拒绝复用，避免统一参考图目录中的同名文件串图。
-- 输出先在暂存目录完整构建并通过校验，再替换当前统一库；中途失败不会破坏旧库。
-
-只有明确需要隔离素材时，才使用不同的路径：
-
-```powershell
-python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
-  grid-process `
-  --plan .\isolated-plan.json `
-  --refs-dir references/isolated-grids `
-  --out dist/isolated-pixel-assets
-```
-
-`grid-process --reset` / `grid-build --reset` 会明确清空目标输出库并只生成当前计划；日常追加素材不需要使用它。
-
-## 灵活计划约束
-
-自定义计划不再要求每张九宫格固定“3 武器 + 3 装备 + 3 物品”。例如两张九宫格共 18 件素材时，可以直接配置为 17 个物品和 1 个装备，也可以只声明其中几格：
+场景示例：
 
 ```json
 {
   "schema_version": 1,
-  "category_labels": {
-    "consumables": "丹药",
-    "materials": "材料"
-  },
+  "grid_size": 2,
+  "content_mode": "scene",
+  "final_size": 64,
+  "logical_size": 32,
+  "style_preset": "stardew-valley",
+  "palette_colors": 20,
+  "add_outline": false,
   "sheets": [
     {
-      "id": "pills",
-      "name": "丹药九宫格",
-      "english_name": "Pills Grid",
-      "description": "两枚炼丹主题物品。",
-      "prompt": "绘制两枚修仙丹药，金色与青玉色，轮廓清晰。",
-      "append_prompt_suffix": true,
-      "outline_hex": "#17131f",
-      "palette_colors": 16,
-      "margin_ratio": 0.08,
-      "add_outline": true,
-      "final_size": 32,
+      "id": "seasonal_cottages",
+      "name": "四季小屋",
+      "english_name": "Seasonal Cottages",
+      "description": "四幅完整像素房屋场景。",
+      "prompt": "由 agent 设计的完整提示词",
       "items": [
         {
-          "id": "foundation_pill",
-          "name": "筑基丹",
-          "english_name": "Foundation Pill",
-          "category": "consumables",
-          "archetype": "pill",
-          "tags": ["修仙", "丹药"],
+          "id": "spring_cottage",
+          "name": "春日小屋",
+          "english_name": "Spring Cottage",
+          "category": "scenes",
+          "archetype": "scene",
+          "tags": ["春天", "房屋"],
           "cell_index": 0
-        },
-        {
-          "id": "spirit_pill",
-          "name": "聚灵丹",
-          "english_name": "Spirit Pill",
-          "category": "consumables",
-          "archetype": "pill",
-          "tags": ["修仙", "丹药"],
-          "cell_index": 4
         }
       ]
     }
@@ -173,23 +128,42 @@ python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
 }
 ```
 
-- 每张 `items` 允许 1～9 项，`cell_index` 在 `0..8` 内唯一即可，不必填满九格。
-- 类别只作为分组和筛选维度，允许任意数量配比；不要求任何内置分类必须出现。
-- 分类 ID 使用小写字母、数字、短横线和下划线；显示名称通过顶层或单张九宫格的 `category_labels` 配置。
-- 自定义分类会同步出现在 `sprites/`、`sheets/`、总览图、清单和 `catalog.html` 的筛选项中。
-- `append_prompt_suffix: false` 可关闭自动技术约束补齐；提示词长度改由实际模型供应商限制。
+上例只展示 1 个条目；完整 2×2 计划需要 1 到 4 个条目，每项包含唯一 `id`、`name`、`category` 和唯一 `cell_index`。
+
+## 宫格推荐
+
+| 数量 | 首张宫格 | 建议参考图 |
+| --- | --- | --- |
+| 1 | 1×1 | 1K |
+| 2–4 | 2×2 | 1K |
+| 5–9 | 3×3 | 1K |
+| 10–16 | 4×4 | 1K |
+| 17–25 | 5×5 | 1.5K |
+| 26–36 | 6×6 | 2K |
+| 37+ | 多张 | 按每张规模 |
+
+5×5 和 6×6 的像素分辨率足够，但模型布局难度更高。插件会输出风险提示，并允许用 `layout-check` 先验证占用矩阵。
+
+## 提示词设计
+
+插件不会用自动模板替代 agent 的提示词能力：
+
+- [prompt-patterns.md](skills/pixel-asset-forge/references/prompt-patterns.md) 给出任务拆解、三种模式模板、宫格密度写法、模型适配和失败处理。
+- `effective_grid_prompt` 只补缺失的宫格、模式、尺寸、稀疏位置、无文字、无水印等中性约束。
+- 默认不添加任何具体游戏风格；设置 `style_preset` 或用户明确描述后才加入风格。
+- 完整提示词已由 agent 写好时，可设置 `append_prompt_suffix: false` 原样发送。
 
 ## API Key 和模型配置位置
 
-插件安装缓存只读，不要修改 `~/.codex/plugins/cache/...` 内的文件。模型配置按以下顺序合并：
+插件安装缓存只读，不要修改 `~/.codex/plugins/cache/...`。配置按以下顺序合并：
 
 1. 内置供应商预设
-2. 用户全局：`~/.pixel-forge/config.json`，Windows 为 `%USERPROFILE%\.pixel-forge\config.json`
-3. 当前项目：`<项目>/.pixel-forge/config.json`
-4. 环境变量 `PIXEL_FORGE_CONFIG` 指向的 JSON
+2. 用户全局：`~/.pixel-forge/config.json`
+3. 项目：`<项目>/.pixel-forge/config.json`
+4. 环境变量 `PIXEL_FORGE_CONFIG`
 5. 命令行 `--config <path>`
 
-推荐把 Key 保存在系统环境变量，让配置中的 `api_key_env` 指向它：
+推荐把 Key 放在系统环境变量：
 
 ```powershell
 $env:ARK_API_KEY = "<Ark API Key>"
@@ -199,46 +173,31 @@ $env:STABILITY_API_KEY = "<Stability API Key>"
 $env:REPLICATE_API_TOKEN = "<Replicate Token>"
 ```
 
-初始化不含真实密钥的完整配置模板：
+初始化配置模板：
 
 ```powershell
-python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
-  config init
+python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py config init
+python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py config show
 ```
 
-切换到 OpenAI：
+详细字段见 [model-config.md](skills/pixel-asset-forge/references/model-config.md)。
 
-```powershell
-$env:OPENAI_API_KEY = "<OpenAI API Key>"
-python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
-  grid-build --provider openai --plan .\grid-plan.json
-```
+## 统一素材库
 
-项目级 `.pixel-forge/config.json` 示例：
+同一项目默认使用：
 
-```json
-{
-  "schema_version": 1,
-  "default_provider": "openai",
-  "providers": {
-    "openai": {
-      "model": "gpt-image-1",
-      "api_key_env": "OPENAI_API_KEY",
-      "size": "1024x1024"
-    }
-  }
-}
-```
+- 参考图：`references/seedream-grid`
+- 输出库：`dist/grid-pixel-assets`
 
-完整适配器字段、Azure/Gemini/Stability/Replicate/兼容网关示例见技能参考文档 [skills/pixel-asset-forge/references/model-config.md](skills/pixel-asset-forge/references/model-config.md)。
+多次运行不同计划会按 `sheet.id` 增量更新并重建同一个 `catalog.html`。只有用户明确需要隔离时才传不同的 `--out` / `--refs-dir`；只有明确要求清空时才使用 `--reset`。
 
 ## 依赖与安全
 
 - Python 3.10+，依赖 Pillow、NumPy、Requests。
-- API Key 默认从 `api_key_env` 指定的环境变量读取，`config show` 只显示“已配置/未配置”。
-- 下载参考图 URL 时不携带 `Authorization` 头。
-- `grid-process`、`status`、`verify` 完全离线。
-- 重新生成参考图必须显式传入 `--refresh` 或 `--refresh-refs`。
+- `config show` 只显示 Key 状态，不输出密钥。
+- 参考图下载不携带认证头。
+- `recommend-grid`、`status`、`layout-check`、`grid-process`、`verify` 完全离线。
+- `grid-generate` / `grid-build` 是付费外部操作。
 
 ## 测试
 
@@ -246,4 +205,37 @@ python .\pixel-forge-plugin\skills\pixel-asset-forge\scripts\pixel_assets.py `
 Set-Location .\pixel-forge-plugin
 python -m unittest discover -s tests -v
 ```
+
+## 更新日志
+
+### 1.4.0（2026-12-17）
+
+- 将插件与技能定位泛化为用户自定义像素图生成，不再默认限定 Minecraft、游戏物品或透明图标。
+- 宫格从固定 3×3 扩展到 1×1–6×6，支持 `grid_size`、`columns`、`rows` 和按数量自动推荐。
+- 新增 `sprite`、`scene`、`tile` 三种内容模式，分别处理透明主体、完整场景与无缝纹理。
+- 新增 `logical_size`，支持在 16×16–64×64 画布上生成粗颗粒大像素。
+- 新增 Minecraft、星露谷、泰拉瑞亚、现代独立游戏、等距像素、Game Boy、手绘像素插画、16-bit 经典像素等可选风格预设。
+- 重构 agent 提示词指南，加入按模式模板、宫格密度写法、模型适配和失败处理；自动后缀不再注入 Minecraft。
+- 新增 `recommend-grid` 与 `layout-check` 命令，提供宫格/分辨率建议、占用矩阵和错位风险检查。
+- 新增 2×2 场景与 4×4 无缝地块示例计划，素材库清单升级为 `schema_version: 4`。
+- 保留 1.3.0 计划格式、统一素材库和旧参考图复用兼容。
+
+### 1.3.0
+
+- 解除分类名称和数量配额限制，支持任意自定义分类与 `category_labels`。
+- 每张宫格支持 1–9 个稀疏条目映射，不再要求填满所有格子。
+- 默认按项目维护统一素材库，多次运行按宫格 ID 增量更新并重建同一个离线浏览器。
+- 增加已有参考图提示词一致性检查，避免统一目录中同名参考图错用。
+
+### 1.1.0
+
+- 支持每张宫格独立配置 16×16–64×64 输出尺寸。
+- 新增项目级 `grid-plan.json` 与 `--plan` 工作流。
+- 新增多供应商模型配置：OpenAI Images 兼容接口、Gemini、Stability AI、Replicate 等。
+- 支持用户级与项目级配置覆盖，API Key 推荐通过环境变量提供。
+
+### 1.0.0
+
+- 首次发布 Pixel Forge Codex / Agent Plugins 插件。
+- 支持 3×3 模型宫格参考图、确定性裁切、有限色量化、PNG 素材库、图集、离线浏览器和清单校验。
 

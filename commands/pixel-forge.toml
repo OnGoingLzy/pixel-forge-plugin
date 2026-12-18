@@ -1,3 +1,3 @@
-description = "从 3×3 九宫格生成并增量维护项目级统一像素素材库"
+description = "按用户指定风格与内容设计提示词，并从可变宫格生成校验像素图素材库"
 prompt = "使用 $pixel-asset-forge 完成以下像素素材任务：{{args}}"
 

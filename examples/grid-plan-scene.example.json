@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "category_labels": {
+    "scenes": "像素场景"
+  },
+  "content_mode": "scene",
+  "final_size": 64,
+  "logical_size": 32,
+  "style_preset": "stardew-valley",
+  "palette_colors": 20,
+  "add_outline": false,
+  "reference_size": "1K",
+  "sheets": [
+    {
+      "id": "cottage_scenes",
+      "name": "四季小屋像素场景",
+      "english_name": "Four Seasons Cottage Scenes",
+      "description": "四幅独立完整的像素小屋场景插画。",
+      "grid_size": 2,
+      "prompt": "生成正方形2列×2行等大宫格像素场景表，每格是一幅完整独立的正方形插画：左上为清晨薄雾中的林间小屋与菜园，右上为雨夜暖灯下的石屋与木桥，左下为黄昏集市旁的旅店与灯笼，右下为雪后松林中的烟囱小屋。星露谷物语式温暖手绘16-bit像素插画，丰富生活感细节、柔和配色与细腻光影；逻辑像素网格32×32并最近邻放大至64×64像素，保留完整背景与完整构图，每格不跨格、无可见网格线、无文字、无数字、无水印。",
+      "items": [
+        {
+          "id": "dawn_cottage",
+          "name": "晨雾小屋",
+          "english_name": "Dawn Cottage",
+          "category": "scenes",
+          "archetype": "scene",
+          "subject": "清晨薄雾中的林间小屋与菜园",
+          "tags": ["森林", "清晨"],
+          "cell_index": 0
+        },
+        {
+          "id": "rain_cottage",
+          "name": "雨夜石屋",
+          "english_name": "Rainy Stone House",
+          "category": "scenes",
+          "archetype": "scene",
+          "subject": "雨夜暖灯下的石屋与木桥",
+          "tags": ["雨夜", "石屋"],
+          "cell_index": 1
+        },
+        {
+          "id": "market_inn",
+          "name": "黄昏旅店",
+          "english_name": "Dusk Market Inn",
+          "category": "scenes",
+          "archetype": "scene",
+          "subject": "黄昏集市旁的旅店与灯笼",
+          "tags": ["集市", "黄昏"],
+          "cell_index": 2
+        },
+        {
+          "id": "snow_cabin",
+          "name": "雪林小屋",
+          "english_name": "Snowy Pine Cabin",
+          "category": "scenes",
+          "archetype": "scene",
+          "subject": "雪后松林中的烟囱小屋",
+          "tags": ["雪景", "松林"],
+          "cell_index": 3
+        }
+      ]
+    }
+  ]
+}
+

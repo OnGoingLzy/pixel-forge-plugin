@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "category_labels": {
+    "tiles": "无缝地块"
+  },
+  "content_mode": "tile",
+  "final_size": 32,
+  "logical_size": 16,
+  "style_preset": "modern-indie-pixel",
+  "palette_colors": 16,
+  "add_outline": false,
+  "reference_size": "1K",
+  "sheets": [
+    {
+      "id": "village_ground_tiles",
+      "name": "村庄地表 4×4 无缝纹理",
+      "english_name": "Village Ground 4×4 Seamless Tiles",
+      "description": "16 块可无缝平铺的村庄地面与自然纹理。",
+      "grid_size": 4,
+      "prompt": "生成正方形4列×4行等大宫格地块纹理表，每格是一块可无缝平铺的正方形像素纹理并使用统一光照，纹理铺满整格，不画边框、格线或透明留白。现代独立游戏高精度像素艺术，清晰像素簇与克制色板，逻辑像素网格16×16并最近邻放大至32×32像素，无文字、无数字、无水印。第一行：春季草地、深绿草、泥土地、田垄；第二行：灰色石板、鹅卵石、破损砖、砂砾路；第三行：浅水、深水、木桥板、芦苇泥地；第四行：苔藓石、落叶土、雪地、熔岩石。",
+      "items": [
+        {"id": "spring_grass", "name": "春季草地", "english_name": "Spring Grass", "category": "tiles", "archetype": "tile", "subject": "春季草地", "tags": ["草地", "春季"], "cell_index": 0},
+        {"id": "deep_grass", "name": "深绿草地", "english_name": "Deep Grass", "category": "tiles", "archetype": "tile", "subject": "深绿草地", "tags": ["草地"], "cell_index": 1},
+        {"id": "packed_dirt", "name": "泥土地", "english_name": "Packed Dirt", "category": "tiles", "archetype": "tile", "subject": "泥土地", "tags": ["泥土"], "cell_index": 2},
+        {"id": "farm_rows", "name": "田垄", "english_name": "Farm Rows", "category": "tiles", "archetype": "tile", "subject": "田垄", "tags": ["农田"], "cell_index": 3},
+        {"id": "stone_slab", "name": "灰色石板", "english_name": "Stone Slab", "category": "tiles", "archetype": "tile", "subject": "灰色石板", "tags": ["石地"], "cell_index": 4},
+        {"id": "cobblestone", "name": "鹅卵石", "english_name": "Cobblestone", "category": "tiles", "archetype": "tile", "subject": "鹅卵石", "tags": ["石地"], "cell_index": 5},
+        {"id": "broken_brick", "name": "破损砖路", "english_name": "Broken Brick", "category": "tiles", "archetype": "tile", "subject": "破损砖路", "tags": ["砖路"], "cell_index": 6},
+        {"id": "gravel_path", "name": "砂砾路", "english_name": "Gravel Path", "category": "tiles", "archetype": "tile", "subject": "砂砾路", "tags": ["道路"], "cell_index": 7},
+        {"id": "shallow_water", "name": "浅水", "english_name": "Shallow Water", "category": "tiles", "archetype": "tile", "subject": "浅水", "tags": ["水面"], "cell_index": 8},
+        {"id": "deep_water", "name": "深水", "english_name": "Deep Water", "category": "tiles", "archetype": "tile", "subject": "深水", "tags": ["水面"], "cell_index": 9},
+        {"id": "bridge_plank", "name": "木桥板", "english_name": "Bridge Plank", "category": "tiles", "archetype": "tile", "subject": "木桥板", "tags": ["木地"], "cell_index": 10},
+        {"id": "reed_mud", "name": "芦苇泥地", "english_name": "Reed Mud", "category": "tiles", "archetype": "tile", "subject": "芦苇泥地", "tags": ["湿地"], "cell_index": 11},
+        {"id": "moss_stone", "name": "苔藓石", "english_name": "Moss Stone", "category": "tiles", "archetype": "tile", "subject": "苔藓石", "tags": ["森林"], "cell_index": 12},
+        {"id": "leaf_litter", "name": "落叶土", "english_name": "Leaf Litter", "category": "tiles", "archetype": "tile", "subject": "落叶土", "tags": ["森林"], "cell_index": 13},
+        {"id": "snow_ground", "name": "雪地", "english_name": "Snow Ground", "category": "tiles", "archetype": "tile", "subject": "雪地", "tags": ["雪地"], "cell_index": 14},
+        {"id": "magma_rock", "name": "熔岩石", "english_name": "Magma Rock", "category": "tiles", "archetype": "tile", "subject": "熔岩石", "tags": ["火山"], "cell_index": 15}
+      ]
+    }
+  ]
+}
+

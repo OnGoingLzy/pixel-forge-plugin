@@ -1,82 +1,76 @@
 ---
 name: pixel-asset-forge
 description: >
-  Generate, crop, process, and verify Minecraft-style 16×16–64×64 pixel item packs
-  from Seedream 3×3 grid references. Use for pixel sprite sets, fantasy magic
-  items, cost-efficient grid-based image generation, Ark Seedream asset
-  workflows, multi-provider image models, or converting 3×3 reference sheets
-  into transparent PNG game assets.
+  Generate, process, and verify user-defined pixel-art images from model grid
+  references. Use for pixel icons, sprites, characters, props, scenes,
+  illustrations, seamless tiles, asset sheets, or converting reference grids
+  into transparent or opaque PNG packs with selectable 1×1–6×6 layouts.
 metadata:
-  short-description: Generate verified 16×16–64×64 sprites from 3×3 grids
+  short-description: Generate verified pixel art from configurable model grids
 ---
 
 # Pixel Asset Forge
 
-把生图模型用于参考图创作，把尺寸、透明通道、调色板、裁切和可重复构建交给本地 Python。
+由用户决定主题、风格、内容和用途；agent 负责把需求设计成高质量提示词与计划；插件负责宫格参考、确定性裁切、像素化、打包和校验。
 
-## 默认约定
+不要把技能限定为 Minecraft、游戏物品或透明图标。Minecraft 只是可选风格预设之一。
 
-- 一个物品不调用一次模型。默认一次生成一张 `3×3` 参考图，每张可放 `1..9` 个物品；空余格保持未映射即可。
-- 参考图默认请求 1K；1024×1024 三等分后每格约 341 像素，足以输出 `16×16` 至 `64×64`。
-- 每张九宫格在 plan 中用 `final_size` 指定正方形输出尺寸，范围 `16..64`。提示词可以只写创意描述，插件会按需补齐网格、透明背景、Minecraft 风格、目标尺寸、无文字和无水印等技术约束。
-- 默认贴合 Ark Seedream 5.5 透明 PNG 参数，但实际供应商、模型、尺寸字段和请求体由模型配置决定。
-- 分类只是组织维度，不限制数量配比；同一计划或统一素材库可以出现任意分布，例如 17 个物品和 1 个装备。也支持通过 `category_labels` 定义 `consumables`、`materials` 等自定义分类。
-- 内置示例套装仍为 2 张九宫格、18 个物品，武器/装备/物品各 6 个，但这是预设内容，不是自定义计划的校验门槛。
-- 已有参考图默认复用。只有用户明确要求重新生成时才使用 `--refresh`、`--refresh-refs`。
-- 同一项目默认使用统一素材库：参考图写入 `references/seedream-grid`，成品写入 `dist/grid-pixel-assets`。多次运行按九宫格 ID 增量更新，并始终重建同一个 `catalog.html`。只有用户明确要求隔离时，才传不同的 `--refs-dir` / `--out`，或用 `--reset` 清空后重建。
+## 关键约定
+
+- `content_mode` 决定处理方式：`sprite` 为透明独立主体，`scene` 为保留背景的完整场景，`tile` 为铺满整格的无缝纹理。
+- 房间、建筑、插画、风景等完整构图使用 `scene`；只有用户明确需要透明独立图标时才用 `sprite`。
+- 宫格支持 `1×1` 至 `6×6`。用户指定时严格使用；未指定时可运行 `recommend-grid --count N`，不要机械地永远使用 3×3。
+- `final_size` 为最终边长 `16..64`；`logical_size` 可制造更大的像素块，例如 `logical_size=16`、`final_size=64` 表示 16×16 逻辑像素放大 4 倍。
+- 风格完全来自用户或用户认可的 `style_preset`。插件不会默认添加 Minecraft；`effective_grid_prompt` 只补中性技术约束。
+- 风格预设见 [references/style-presets.md](references/style-presets.md)。预设是起点，用户明确指定的风格始终优先。
+- 默认沿用项目统一素材库，不要为每次生成随意新建 `--out` / `--refs-dir`。
+- 已有参考图默认复用；`--refresh`、`--refresh-refs` 和 `--reset` 都属于高影响操作，执行前必须确认用户意图。
 
 ## 工作流
 
-1. 解析 `<skill-dir>` 为本 `SKILL.md` 所在目录。先运行 `config show` 和 `status`，确认目标尺寸、供应商、模型、Key 状态、已有参考图和新增调用数。
-2. 模型配置位于用户级 `~/.pixel-forge/config.json`、项目级 `.pixel-forge/config.json`、`PIXEL_FORGE_CONFIG` 或 `--config`；绝不能修改插件安装缓存中的配置。完整字段见 [references/model-config.md](references/model-config.md)。
-3. 用户给出具体主题或 16..64 尺寸时，在项目内创建计划 JSON 并通过 `--plan` 传入。计划中的每个九宫格 ID、素材 ID 在统一库内必须唯一；每张可配置 1..9 个带唯一 `cell_index` 的物品，分类数量和分类体系均由内容决定。格式见 [references/workflow.md](references/workflow.md)。
-4. 默认复用统一参考图目录和统一输出目录；不要仅为区分一次新生成而另建 `--out` 或 `--refs-dir`。只有用户明确要求独立素材库时才隔离存储。
-5. 在发起付费生图前确认将新增多少张参考图。用户没有授权新增调用时，只处理已有参考图。
-6. 缺少参考图时执行 `grid-build --plan <plan>`，或先 `grid-generate --plan <plan>` 再 `grid-process --plan <plan>`。默认自动使用 `default_provider`；用户指定其他模型时增加 `--provider <name>`。一条提示词对应一张九宫格；不要为单张失败图静默重试。
-7. 生成后查看原始九宫格或统一库的 `references/contact-sheet.png`，确认每个已映射格子的物品顺序和格内位置。透明背景与不透明纯色背景都可由处理器兼容；画面错位时优先在 plan 中调整 `cell_index`，需要重新生图时先取得用户授权。
-8. 只处理本地参考图时执行 `grid-process --plan <plan>`。随后执行 `verify` 并查看统一库的 `contact-sheet.png`；发现透明边缘、错误裁切或重复资产时先修代码，不重复调用模型。
-9. 汇报最终素材尺寸、参考图、供应商/模型、统一浏览器、清单和校验结果。
+1. 解析 `<skill-dir>` 为本 `SKILL.md` 所在目录。运行 `config show` 与 `status`，确认供应商、模型、Key、已有参考图和输出状态。
+2. 把用户请求拆成：交付数量、`content_mode`、宫格、最终尺寸、逻辑网格、风格、每个格子的具体内容。只有缺失信息会显著改变产物时才提问，例如“透明独立房屋”与“带完整背景的房屋插画”。其余情况做保守选择并在计划中明确记录。
+3. 运行 `recommend-grid --count N` 辅助选择宫格；若用户指定 4×4、5×5、6×6 或 `grid_size: "auto"`，按用户要求执行。
+4. **先阅读 [references/prompt-patterns.md](references/prompt-patterns.md)，由 agent 主动设计提示词。** 不要只复制用户原句，也不要依赖自动后缀代替创作。把风格、材质、配色、构图、逐行内容和必要的模型适配写进 `prompt`。
+5. 在项目内创建 `grid-plan.json`。字段、模式、尺寸和示例见 [references/workflow.md](references/workflow.md)。
+6. 运行 `status --plan <plan> --show-prompts`，检查最终生效提示词、预计新增调用数和布局提示。发起付费生图前，若新增调用未被用户授权，先确认数量。
+7. 缺少参考图时运行 `grid-build` 或 `grid-generate`；已有参考图时只用 `grid-process`。生成后查看原始参考图或 `references/contact-sheet.png`。4×4 以上建议运行 `layout-check`，确认占用矩阵、空格和边界。
+8. 发现错位时优先调整 `cell_index` 或使用 `--plan` 重新本地处理；不要未经授权重新生图。生成后运行 `verify` 并查看 `contact-sheet.png`。
+9. 汇报内容模式、宫格、逻辑/最终尺寸、风格、供应商/模型、素材数量、浏览器和校验结果。
 
 ## 命令入口
 
-在所有命令中用已解析的 `<skill-dir>` 替换路径，工作目录保持为用户的素材项目：
+以下命令中的 `<skill-dir>` 为当前 `SKILL.md` 所在目录；工作目录保持为用户项目。
 
 ```powershell
-# 查看内置目录和项目状态
 python "<skill-dir>/scripts/pixel_assets.py" config show
-python "<skill-dir>/scripts/pixel_assets.py" config init
-python "<skill-dir>/scripts/pixel_assets.py" status
+python "<skill-dir>/scripts/pixel_assets.py" recommend-grid --count 20
+python "<skill-dir>/scripts/pixel_assets.py" status --plan grid-plan.json --show-prompts
 
-# 默认增量更新项目统一素材库（再次运行其他计划时会保留旧素材）
+# 生成缺失参考图并增量处理；已有参考图自动复用
 python "<skill-dir>/scripts/pixel_assets.py" grid-build `
   --plan grid-plan.json `
-  --workers 2 `
   --provider ark
 
-# 只处理本地九宫格，不访问网络
+# 仅处理本地参考图，不访问网络
 python "<skill-dir>/scripts/pixel_assets.py" grid-process `
   --plan grid-plan.json
 
-# 用户明确要求独立素材库时，才使用不同的参考图/输出目录
-python "<skill-dir>/scripts/pixel_assets.py" grid-process `
-  --plan isolated-plan.json `
-  --refs-dir references/isolated-grids `
-  --out dist/isolated-pixel-assets
+# 4×4 至 6×6 密集宫格的离线布局复核
+python "<skill-dir>/scripts/pixel_assets.py" layout-check `
+  --plan grid-plan.json
 
-# 明确要求清空当前输出库并只保留当前计划时
-python "<skill-dir>/scripts/pixel_assets.py" grid-process `
-  --plan grid-plan.json `
-  --reset
-
-# 校验输出
+# 校验统一素材库
 python "<skill-dir>/scripts/pixel_assets.py" verify dist/grid-pixel-assets
 ```
 
-## 提示词与安全检查
+只有用户明确要求独立素材库时才传不同的 `--refs-dir` / `--out`；只有明确要求清空时才使用 `--reset`。
 
-- 提示词建议描述主题、每个格子的物品和风格；不存在固定关键字校验。插件会在生图前补齐缺失的 3×3 网格、透明背景、Minecraft 风格、目标像素尺寸、无文字和无水印约束，并把最终生效提示词写入元数据。设置 `append_prompt_suffix: false` 可保留完全原始提示词。
-- 模板和失败处理见 [references/prompt-patterns.md](references/prompt-patterns.md)。
-- API Key 推荐通过 `api_key_env` 指向的环境变量提供，例如 `ARK_API_KEY`、`OPENAI_API_KEY`、`GEMINI_API_KEY`、`STABILITY_API_KEY`、`REPLICATE_API_TOKEN`。不得把密钥、`Authorization` 头或带签名的下载 URL 写入源码、plan、清单、文档或回复。
-- 统一库中不同九宫格不能复用相同素材 ID；同一九宫格 ID 再次处理会替换该九宫格声明的全部素材（最多 9 件）。已有参考图元数据提示词与当前计划生成的生效提示词不一致时会拒绝复用，避免错误套图。
-- `grid-generate` / `grid-build` 是付费外部操作；`grid-process`、`status`、`verify` 始终离线。
+## 提示词与安全
+
+- 自动提示词补全只是技术安全网。agent 必须阅读 [references/prompt-patterns.md](references/prompt-patterns.md) 并先完成创作性提示词；`append_prompt_suffix: false` 可原样发送完整提示词。
+- 提示词不得把所有场景都写成透明、独立物品或 Minecraft 风格。
+- 模型配置位置与版本字段见 [references/model-config.md](references/model-config.md)，绝不在插件安装缓存中保存密钥。
+- 不得把 API Key、`Authorization` 头或签名下载 URL 写入计划、清单、文档或回复。
+- `grid-generate` / `grid-build` 会访问付费接口；`config show`、`recommend-grid`、`status --show-prompts`、`layout-check`、`grid-process`、`verify` 均为离线操作。
 

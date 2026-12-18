@@ -20,6 +20,7 @@ from pixel_forge.grid_catalog import (
     GRID_CELL_COUNT,
     GRID_SHEETS,
     effective_grid_prompt,
+    recommend_grid_for_count,
     validate_grid_catalog,
     validate_grid_sheets,
 )
@@ -29,6 +30,7 @@ from pixel_forge.grid_pipeline import (
     generate_grid_references,
     grid_reference_path,
 )
+from pixel_forge.grid_layout import analyze_layout
 from pixel_forge.grid_processor import (
     _border_connected_foreground,
     grid_cell_box,
@@ -49,19 +51,28 @@ def _write_grid_reference_for_sheet(
     sheet,
     *,
     opaque_white: bool,
+    occupied_cells: set[int] | None = None,
 ) -> tuple[Path, Path]:
     image_path = grid_reference_path(root, sheet)
     image_path.parent.mkdir(parents=True, exist_ok=True)
     size = 384
-    cell = size // 3
     background = (252, 252, 250, 255) if opaque_white else (0, 0, 0, 0)
     canvas = Image.new("RGBA", (size, size), background)
     draw = ImageDraw.Draw(canvas)
-    for index in range(GRID_CELL_COUNT):
-        column = index % 3
-        row = index // 3
-        cx = column * cell + cell // 2
-        cy = row * cell + cell // 2
+    cells_to_draw = (
+        set(range(sheet.cell_count))
+        if occupied_cells is None
+        else set(occupied_cells)
+    )
+    for index in sorted(cells_to_draw):
+        row, column = sheet.position(index)
+        left = round(column * size / sheet.columns)
+        right = round((column + 1) * size / sheet.columns)
+        top = round(row * size / sheet.rows)
+        bottom = round((row + 1) * size / sheet.rows)
+        cx = (left + right) // 2
+        cy = (top + bottom) // 2
+        radius = max(8, min(right - left, bottom - top) // 4 - (2 if index % 2 else 0))
         radius = 34 if index % 2 == 0 else 28
         dark = (25, 22 + index * 3 % 24, 34, 255)
         base = (70 + index * 17 % 130, 90 + index * 13 % 120, 180 - index * 9 % 90, 255)
@@ -80,7 +91,11 @@ def _write_grid_reference_for_sheet(
         ]
         draw.polygon(outer, fill=dark)
         draw.polygon(inner, fill=base)
-        draw.rectangle((cx - 8, cy - 8, cx + 8, cy + 8), fill=(255, 255, 255, 255) if opaque_white else accent)
+        inner = max(3, radius // 4)
+        draw.rectangle(
+            (cx - inner, cy - inner, cx + inner, cy + inner),
+            fill=(255, 255, 255, 255) if opaque_white else accent,
+        )
     canvas.save(image_path, format="PNG", optimize=True)
     digest = hashlib.sha256(image_path.read_bytes()).hexdigest()
     metadata = {
@@ -133,6 +148,12 @@ def _write_plan(path: Path, sheet) -> None:
                 "margin_ratio": sheet.margin_ratio,
                 "add_outline": sheet.add_outline,
                 "final_size": sheet.final_size,
+                "logical_size": sheet.logical_size,
+                "columns": sheet.columns,
+                "rows": sheet.rows,
+                "content_mode": sheet.content_mode,
+                "style_preset": sheet.style_preset,
+                "reference_size": sheet.reference_size,
                 "category_labels": dict(sheet.category_labels),
                 "append_prompt_suffix": sheet.append_prompt_suffix,
                 "items": [
@@ -258,18 +279,49 @@ class GridCatalogTests(unittest.TestCase):
             GRID_SHEETS[0],
             id="prompt_autofill",
             prompt="绘制一套炼丹主题的像素图标。",
+            style_preset="",
         )
         effective = effective_grid_prompt(sheet)
         self.assertTrue(effective.startswith(sheet.prompt))
         for marker in (
-            "3列×3行九宫格",
+            "3列×3行宫格",
             "纯透明背景",
-            "Minecraft风格",
             "16×16像素",
             "无文字",
             "无水印",
         ):
             self.assertIn(marker, effective)
+        self.assertNotIn("Minecraft", effective)
+
+        preset_effective = effective_grid_prompt(
+            replace(sheet, style_preset="minecraft")
+        )
+        self.assertIn("Minecraft风格方块像素艺术", preset_effective)
+
+        custom_style = effective_grid_prompt(
+            replace(
+                sheet,
+                prompt="绘制一套星露谷物语风格的农场物品像素图标。",
+                style_preset="",
+            )
+        )
+        self.assertIn("星露谷物语风格", custom_style)
+        self.assertNotIn("Minecraft", custom_style)
+
+        sparse_dense = replace(
+            sheet,
+            id="sparse_dense_prompt",
+            columns=5,
+            rows=5,
+            items=(
+                replace(sheet.items[0], cell_index=0),
+                replace(sheet.items[1], id="dense_second", cell_index=12),
+            ),
+        )
+        sparse_prompt = effective_grid_prompt(sparse_dense)
+        self.assertIn("5列×5行宫格", sparse_prompt)
+        self.assertIn("仅绘制第1行第1列、第3行第3列", sparse_prompt)
+
         validate_grid_sheets((sheet,))
         raw_only = replace(sheet, append_prompt_suffix=False)
         self.assertEqual(effective_grid_prompt(raw_only), sheet.prompt)
@@ -354,7 +406,7 @@ class GridCatalogTests(unittest.TestCase):
                 id="empty_sheet",
                 items=(),
             )
-            with self.assertRaisesRegex(ValueError, "必须包含 1..9 个物品"):
+            with self.assertRaisesRegex(ValueError, "必须包含至少 1 个条目"):
                 _write_plan(base / "empty.json", empty_sheet)
                 load_grid_plan(base / "empty.json")
 
@@ -409,6 +461,7 @@ class GridCatalogTests(unittest.TestCase):
                 GRID_SHEETS[0],
                 id="provider_prompt_autofill",
                 prompt="绘制一把青蓝色符文长剑。",
+                style_preset="",
             )
             with (
                 patch.dict(os.environ, {"OPENAI_API_KEY": "unit-test-key"}, clear=True),
@@ -436,7 +489,8 @@ class GridCatalogTests(unittest.TestCase):
                 artifacts[0].metadata["prompt"],
                 effective_grid_prompt(bare_sheet),
             )
-            self.assertIn("3列×3行九宫格", artifacts[0].metadata["prompt"])
+            self.assertIn("3列×3行宫格", artifacts[0].metadata["prompt"])
+            self.assertNotIn("Minecraft", artifacts[0].metadata["prompt"])
             self.assertEqual(
                 _FakeImageClient.prompts_seen,
                 [effective_grid_prompt(bare_sheet)],
@@ -501,6 +555,218 @@ class GridCatalogTests(unittest.TestCase):
             result = verify_pack(out)
             self.assertTrue(result.ok, msg="\n".join(result.errors))
 
+    def test_quantity_recommendation_and_auto_grid_plan(self) -> None:
+        expected = {
+            1: (1, 1, 1),
+            4: (2, 2, 1),
+            9: (3, 3, 1),
+            16: (4, 4, 1),
+            25: (5, 5, 1),
+            36: (6, 6, 1),
+            40: (6, 6, 2),
+        }
+        for count, (columns, rows, sheet_count) in expected.items():
+            with self.subTest(count=count):
+                recommendation = recommend_grid_for_count(count)
+                self.assertEqual(recommendation["columns"], columns)
+                self.assertEqual(recommendation["rows"], rows)
+                self.assertEqual(recommendation["sheet_count"], sheet_count)
+        self.assertEqual(recommend_grid_for_count(20)["recommended_reference_size"], "1.5K")
+        self.assertEqual(
+            recommend_grid_for_count(20)["sheets"][0]["recommended_reference_size"],
+            "1.5K",
+        )
+        self.assertTrue(recommend_grid_for_count(36)["warnings"])
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            plan_path = base / "auto-plan.json"
+            base_item = GRID_SHEETS[0].items[0]
+            items = tuple(
+                replace(
+                    base_item,
+                    id=f"auto_item_{index}",
+                    name=f"自动素材 {index}",
+                    english_name=f"Auto Item {index}",
+                    category="assets",
+                    cell_index=index,
+                )
+                for index in range(20)
+            )
+            sheet = replace(
+                GRID_SHEETS[0],
+                id="auto_5x5",
+                name="自动推荐 5×5",
+                prompt="绘制20个统一风格的像素道具。",
+                items=items,
+                style_preset="",
+            )
+            _write_plan(plan_path, sheet)
+            payload = json.loads(plan_path.read_text(encoding="utf-8"))
+            payload["sheets"][0].pop("columns", None)
+            payload["sheets"][0].pop("rows", None)
+            payload["sheets"][0]["grid_size"] = "auto"
+            plan_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            loaded = load_grid_plan(plan_path)
+            self.assertEqual((loaded[0].columns, loaded[0].rows), (5, 5))
+            self.assertEqual(loaded[0].cell_count, 25)
+
+    def test_logical_grid_scene_and_tile_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            refs = base / "refs"
+            sprite_sheet = replace(
+                GRID_SHEETS[0],
+                id="logical_sprite",
+                name="逻辑网格 sprite",
+                prompt=GRID_SHEETS[0].prompt.replace("16×16像素", "32×32像素"),
+                final_size=32,
+                logical_size=16,
+                style_preset="stardew-valley",
+            )
+            _write_grid_reference_for_sheet(refs, sprite_sheet, opaque_white=False)
+            sprite_out = base / "sprite-out"
+            sprite_manifest = build_grid_pack(
+                refs,
+                sprite_out,
+                sheets=(sprite_sheet,),
+                reset=True,
+            )
+            sprite_asset = sprite_manifest["assets"][0]
+            self.assertEqual(sprite_asset["size"], "32x32")
+            self.assertEqual(sprite_asset["processing"]["logical_size"], 16)
+            self.assertEqual(sprite_asset["processing"]["pixel_scale"], 2)
+            self.assertTrue(sprite_asset["transparent_background"])
+            with Image.open(sprite_out / sprite_asset["file"]) as image:
+                pixels = image.load()
+                for y in range(0, 32, 2):
+                    for x in range(0, 32, 2):
+                        color = pixels[x, y]
+                        self.assertEqual(pixels[x + 1, y], color)
+                        self.assertEqual(pixels[x, y + 1], color)
+                        self.assertEqual(pixels[x + 1, y + 1], color)
+
+            scene_items = tuple(
+                replace(
+                    GRID_SHEETS[0].items[index],
+                    id=f"scene_{index}",
+                    name=f"像素小屋 {index}",
+                    english_name=f"Pixel Cottage {index}",
+                    category="scenes",
+                    cell_index=index,
+                )
+                for index in range(4)
+            )
+            scene_sheet = replace(
+                GRID_SHEETS[0],
+                id="scene_houses",
+                name="像素小屋场景",
+                prompt="绘制四幅星露谷物语风格的完整像素小屋场景插画。",
+                items=scene_items,
+                columns=2,
+                rows=2,
+                content_mode="scene",
+                final_size=32,
+                logical_size=16,
+                style_preset="stardew-valley",
+                add_outline=False,
+            )
+            _write_grid_reference_for_sheet(refs, scene_sheet, opaque_white=False)
+            scene_out = base / "scene-out"
+            scene_manifest = build_grid_pack(
+                refs,
+                scene_out,
+                sheets=(scene_sheet,),
+                reset=True,
+            )
+            scene_asset = scene_manifest["assets"][0]
+            self.assertEqual(scene_asset["size"], "32x32")
+            self.assertEqual(scene_asset["processing"]["content_mode"], "scene")
+            self.assertEqual(scene_asset["processing"]["background_mode"], "opaque-cell")
+            self.assertFalse(scene_asset["transparent_background"])
+            self.assertEqual(scene_asset["alpha_values"], [255])
+            self.assertEqual(scene_manifest["source"]["grid_layout"]["layouts"], {"2×2": 1})
+            self.assertTrue(verify_pack(scene_out).ok)
+
+            tile_sheet = replace(
+                scene_sheet,
+                id="seamless_tiles",
+                name="无缝地表纹理",
+                prompt="绘制四块可无缝平铺的像素草地与石板纹理。",
+                content_mode="tile",
+                items=tuple(
+                    replace(item, id=f"tile_{index}", category="tiles")
+                    for index, item in enumerate(scene_items)
+                ),
+            )
+            _write_grid_reference_for_sheet(refs, tile_sheet, opaque_white=False)
+            tile_out = base / "tile-out"
+            tile_manifest = build_grid_pack(
+                refs,
+                tile_out,
+                sheets=(tile_sheet,),
+                reset=True,
+            )
+            tile_asset = tile_manifest["assets"][0]
+            self.assertEqual(tile_asset["processing"]["content_mode"], "tile")
+            self.assertTrue(tile_asset["processing"]["tileable"])
+            self.assertEqual(tile_asset["alpha_values"], [255])
+            self.assertTrue(verify_pack(tile_out).ok)
+
+    def test_layout_check_reports_missing_extra_and_density_warnings(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            refs = base / "refs"
+            base_item = GRID_SHEETS[0].items[0]
+            items = tuple(
+                replace(
+                    base_item,
+                    id=f"layout_{index}",
+                    name=f"布局素材 {index}",
+                    english_name=f"Layout Item {index}",
+                    category="layout",
+                    cell_index=index,
+                )
+                for index in range(15)
+            )
+            sheet = replace(
+                GRID_SHEETS[0],
+                id="layout_4x4",
+                name="布局诊断 4×4",
+                prompt="绘制15个像素道具。",
+                items=items,
+                columns=4,
+                rows=4,
+                style_preset="",
+            )
+            _write_grid_reference_for_sheet(
+                refs,
+                sheet,
+                opaque_white=False,
+                occupied_cells={*range(14), 15},
+            )
+            reports = analyze_layout((sheet,), refs)
+            self.assertEqual(len(reports), 1)
+            report = reports[0]
+            self.assertEqual(report.status, "warning")
+            self.assertEqual(report.missing_cells, (14,))
+            self.assertEqual(report.extra_cells, (15,))
+
+            dense = replace(
+                sheet,
+                id="layout_5x5",
+                columns=5,
+                rows=5,
+                final_size=64,
+                reference_size="1K",
+            )
+            _write_grid_reference_for_sheet(refs, dense, opaque_white=False)
+            dense_report = analyze_layout((dense,), refs)[0]
+            self.assertTrue(any("5×5" in warning for warning in dense_report.warnings))
+
 
 class GridProcessorTests(unittest.TestCase):
     def test_border_key_preserves_enclosed_white_highlight(self) -> None:
@@ -538,7 +804,7 @@ class GridPackTests(unittest.TestCase):
             out = base / "pack"
             _write_all_grids(refs)
             manifest = build_grid_pack(refs, out, force=True)
-            self.assertEqual(manifest["schema_version"], 3)
+            self.assertEqual(manifest["schema_version"], 4)
             self.assertEqual(manifest["totals"]["assets"], 18)
             self.assertEqual(manifest["totals"]["references"], 2)
             self.assertEqual(

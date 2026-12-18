@@ -1,4 +1,4 @@
-"""3×3 九宫格生图参考与 16×16 至 64×64 素材包构建。"""
+"""可变宫格生图参考与 16×16 至 64×64 像素素材库构建。"""
 
 from __future__ import annotations
 
@@ -29,12 +29,12 @@ from .generator import (
     verify_pack,
 )
 from .grid_catalog import (
-    GRID_CELL_COUNT,
-    GRID_COLUMNS,
-    GRID_ROWS,
+    DEFAULT_COLUMNS,
+    DEFAULT_ROWS,
     GRID_SHEETS,
     GridSheetSpec,
     effective_grid_prompt,
+    grid_quality_warnings,
     validate_grid_sheets,
 )
 from .grid_processor import ProcessedGridAsset, process_grid_item
@@ -56,7 +56,7 @@ ProgressCallback = Callable[[str], None]
 
 @dataclass(frozen=True)
 class GridReferenceArtifact:
-    """一张 3×3 九宫格参考图及其元数据。"""
+    """一张宫格参考图及其元数据。"""
 
     sheet: GridSheetSpec
     image_path: Path
@@ -76,6 +76,10 @@ class _ReferencePreviewRecord:
     width: Any
     height: Any
     background_mode: str
+    columns: int = DEFAULT_COLUMNS
+    rows: int = DEFAULT_ROWS
+    content_mode: str = "sprite"
+    style_label: str = ""
 
 
 @dataclass(frozen=True)
@@ -100,15 +104,15 @@ def _load_artifact(
 ) -> GridReferenceArtifact:
     metadata_path = image_path.with_suffix(".json")
     if not image_path.is_file():
-        raise FileNotFoundError(f"缺少九宫格参考图：{image_path}")
+        raise FileNotFoundError(f"缺少宫格参考图：{image_path}")
     if not metadata_path.is_file():
-        raise FileNotFoundError(f"缺少九宫格元数据：{metadata_path}")
+        raise FileNotFoundError(f"缺少宫格元数据：{metadata_path}")
     try:
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"无法读取九宫格元数据：{metadata_path}：{exc}") from exc
+        raise ValueError(f"无法读取宫格元数据：{metadata_path}：{exc}") from exc
     if not isinstance(metadata, dict):
-        raise ValueError(f"九宫格元数据顶层不是对象：{metadata_path}")
+        raise ValueError(f"宫格元数据顶层不是对象：{metadata_path}")
     recorded_prompt = metadata.get("prompt")
     accepted_prompts = {
         sheet.prompt.strip(),
@@ -119,8 +123,8 @@ def _load_artifact(
         and recorded_prompt.strip() not in accepted_prompts
     ):
         raise ValueError(
-            f"九宫格 {sheet.id} 的已有元数据提示词与当前计划不一致：{metadata_path}。"
-            "统一参考图目录中请使用新的九宫格 ID；确认覆盖时使用 --refresh，"
+            f"宫格 {sheet.id} 的已有元数据提示词与当前计划不一致：{metadata_path}。"
+            "统一参考图目录中请使用新的宫格 ID；确认覆盖时使用 --refresh，"
             "需要隔离时指定不同的 --refs-dir。"
         )
     try:
@@ -128,11 +132,11 @@ def _load_artifact(
             image.verify()
         with Image.open(image_path) as image:
             if image.mode != "RGBA":
-                raise ValueError(f"九宫格不是 RGBA：{image_path}")
+                raise ValueError(f"宫格参考图不是 RGBA：{image_path}")
             histogram = image.getchannel("A").histogram()
             transparent_ratio = sum(histogram[:40]) / max(1, sum(histogram))
     except OSError as exc:
-        raise ValueError(f"九宫格参考图损坏：{image_path}：{exc}") from exc
+        raise ValueError(f"宫格参考图损坏：{image_path}：{exc}") from exc
     return GridReferenceArtifact(
         sheet=sheet,
         image_path=image_path,
@@ -152,7 +156,7 @@ def _select_sheets(
     known = {sheet.id for sheet in sheets}
     unknown = sorted(only - known)
     if unknown:
-        raise ValueError(f"未知九宫格 ID：{', '.join(unknown)}")
+        raise ValueError(f"未知宫格 ID：{', '.join(unknown)}")
     return tuple(sheet for sheet in sheets if sheet.id in only)
 
 
@@ -167,7 +171,7 @@ def generate_grid_references(
     refresh: bool = False,
     progress: ProgressCallback | None = None,
 ) -> list[GridReferenceArtifact]:
-    """每张九宫格只发一次请求；已有文件默认复用。"""
+    """每张宫格参考图只发一次请求；已有文件默认复用。"""
 
     all_sheets = sheets or GRID_SHEETS
     validate_grid_sheets(all_sheets)
@@ -181,7 +185,9 @@ def generate_grid_references(
         if not refresh and image_path.is_file() and metadata_path.is_file():
             artifacts.append(_load_artifact(sheet, image_path, generated=False))
             if progress:
-                progress(f"复用九宫格：{sheet.name}（{sheet.id}）")
+                progress(
+                    f"复用参考图：{sheet.name}（{sheet.id}，{sheet.layout_label}）"
+                )
         else:
             pending.append(sheet)
 
@@ -210,7 +216,7 @@ def generate_grid_references(
             ImageGenerationClient(provider).generate(
                 effective_grid_prompt(sheet),
                 staging_path,
-                size="1K",
+                size=sheet.reference_size,
             )
             staging_path.replace(image_path)
             staging_metadata.replace(image_path.with_suffix(".json"))
@@ -221,6 +227,10 @@ def generate_grid_references(
 
     errors: list[str] = []
     if pending:
+        if progress:
+            for sheet in pending:
+                for warning in grid_quality_warnings(sheet):
+                    progress(f"提示：{sheet.id}：{warning}")
         bounded_workers = max(1, min(len(pending), 2, workers))
         with ThreadPoolExecutor(max_workers=bounded_workers) as executor:
             futures = {executor.submit(generate_one, sheet): sheet for sheet in pending}
@@ -239,11 +249,12 @@ def generate_grid_references(
                     progress(
                         f"生成完成：{sheet.name}  "
                         f"{image_meta.get('width')}×{image_meta.get('height')}  "
-                        f"{artifact.metadata.get('elapsed_seconds', '?')} 秒"
+                        f"{artifact.metadata.get('elapsed_seconds', '?')} 秒  "
+                        f"{sheet.layout_label} / {sheet.mode_label}"
                     )
 
     if errors:
-        raise ImageGenerationError("九宫格参考图生成失败：\n" + "\n".join(errors))
+        raise ImageGenerationError("宫格参考图生成失败：\n" + "\n".join(errors))
     order = {sheet.id: index for index, sheet in enumerate(all_sheets)}
     artifacts.sort(key=lambda item: order[item.sheet.id])
     return artifacts
@@ -272,7 +283,7 @@ def build_grid_reference_preview(
     destination: Path,
     artifacts: list[_ReferencePreviewRecord],
 ) -> None:
-    """生成统一素材库中全部 1K 九宫格的并排人工验收图。"""
+    """生成统一素材库中全部模型宫格参考图的并排验收图。"""
 
     margin = 40
     gap = 24
@@ -289,12 +300,12 @@ def build_grid_reference_preview(
     subtitle_font = _load_font(13)
     name_font = _load_font(17, bold=True)
     meta_font = _load_font(11)
-    draw.text((margin, 24), "MODEL 3×3 GRID REFERENCES", fill=CONTACT_TEXT, font=_load_font(12, bold=True))
-    draw.text((margin, 44), "Minecraft 魔法物品九宫格参考图", fill=CONTACT_TEXT, font=title_font)
+    draw.text((margin, 24), "MODEL GRID REFERENCES", fill=CONTACT_TEXT, font=_load_font(12, bold=True))
+    draw.text((margin, 44), "像素图宫格参考总览", fill=CONTACT_TEXT, font=title_font)
     draw.text(
         (margin, 84),
-        f"{len(artifacts)} 次模型调用 · 每张 3×3 · 每格 1 个物品 · "
-        "1024×1024 RGBA · 1K 参考图",
+        f"{len(artifacts)} 张参考图 · 可变宫格（1×1 至 6×6） · "
+        "sprite / scene / tile · RGBA PNG",
         fill=CONTACT_MUTED,
         font=subtitle_font,
     )
@@ -322,19 +333,30 @@ def build_grid_reference_preview(
         draw.text((left + 14, top + preview_height + 16), artifact.name, fill=CONTACT_TEXT, font=name_font)
         meta = (
             f"{artifact.width or '?'}×{artifact.height or '?'}  "
-            f"{artifact.id}  3 列 × 3 行"
+            f"{artifact.id}  {artifact.columns} 列 × {artifact.rows} 行  "
+            f"{artifact.content_mode}"
         )
         draw.text((left + 14, top + preview_height + 46), meta, fill=CONTACT_MUTED, font=meta_font)
         background_note = (
-            "原生透明 RGBA：直接按 Alpha 裁切"
+            "原生透明 RGBA"
             if artifact.background_mode == "alpha"
-            else "不透明纯白底：代码从单元格边界连通移除"
+            else (
+                "不透明纯色底：边界连通移除"
+                if artifact.background_mode == "border-key"
+                else "scene/tile：保留完整单元格"
+            )
         )
+        if artifact.style_label:
+            background_note += f"  ·  {artifact.style_label}"
         draw.text((left + 14, top + preview_height + 66), background_note, fill=CONTACT_MUTED, font=meta_font)
     canvas.save(destination, format="PNG", optimize=True)
 
 
-_GRID_PACK_MODE = "model-3x3-grid-to-pixel-pack"
+_GRID_PACK_MODE = "model-grid-to-pixel-pack"
+_LEGACY_GRID_PACK_MODES = {
+    "model-3x3-grid-to-pixel-pack",
+    _GRID_PACK_MODE,
+}
 
 
 def _safe_pack_path(root: Path, relative: str) -> Path:
@@ -369,9 +391,9 @@ def _load_existing_grid_library(output: Path) -> dict[str, Any] | None:
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"无法读取已有素材库清单：{manifest_path}：{exc}") from exc
     mode = manifest.get("generator", {}).get("mode")
-    if mode != _GRID_PACK_MODE:
+    if mode not in _LEGACY_GRID_PACK_MODES:
         raise ValueError(
-            f"已有输出不是九宫格统一素材库（mode={mode!r}）：{output}。"
+            f"已有输出不是宫格统一素材库（mode={mode!r}）：{output}。"
             "请指定其他 --out，或使用 --reset 重新建立。"
         )
     return manifest
@@ -436,7 +458,8 @@ def _reference_preview_from_manifest(
 ) -> _ReferencePreviewRecord:
     relative = record.get("file")
     if not isinstance(relative, str) or not relative:
-        raise ValueError(f"已有参考图缺少文件路径：{record.get('id', '未知九宫格')}")
+        raise ValueError(f"已有参考图缺少文件路径：{record.get('id', '未知宫格')}")
+    grid = record.get("grid") if isinstance(record.get("grid"), dict) else {}
     return _ReferencePreviewRecord(
         id=str(record["id"]),
         name=str(record.get("name") or record["id"]),
@@ -444,6 +467,10 @@ def _reference_preview_from_manifest(
         width=record.get("width"),
         height=record.get("height"),
         background_mode=str(record.get("background_mode") or "alpha"),
+        columns=int(grid.get("columns") or DEFAULT_COLUMNS),
+        rows=int(grid.get("rows") or DEFAULT_ROWS),
+        content_mode=str(record.get("content_mode") or "sprite"),
+        style_label=str(record.get("style_label") or ""),
     )
 
 
@@ -458,7 +485,15 @@ def _reference_preview_from_artifact(
         image_path=copied_image,
         width=image_meta.get("width"),
         height=image_meta.get("height"),
-        background_mode=artifact.background_mode,
+        background_mode=(
+            "opaque-cell"
+            if artifact.sheet.content_mode != "sprite"
+            else artifact.background_mode
+        ),
+        columns=artifact.sheet.columns,
+        rows=artifact.sheet.rows,
+        content_mode=artifact.sheet.content_mode,
+        style_label=artifact.sheet.style_label,
     )
 
 
@@ -470,9 +505,9 @@ def build_grid_pack(
     force: bool = False,
     reset: bool = False,
 ) -> dict[str, Any]:
-    """增量更新项目级统一九宫格素材库并重建唯一的离线浏览器。
+    """增量更新项目级统一宫格素材库并重建唯一的离线浏览器。
 
-    同一 sheet ID 会替换它声明的全部素材（最多 9 件），其他 sheet 保持不动。显式设置
+    同一 sheet ID 会替换它声明的全部素材（最多 36 件），其他 sheet 保持不动。显式设置
     ``reset=True`` 才会清空目标库后仅生成当前计划；``force`` 为旧版参数兼容保留，
     在统一库模式下不再删除无关素材。
     """
@@ -491,7 +526,7 @@ def build_grid_pack(
             missing.append(f"{sheet.id}：{exc}")
     if missing:
         raise FileNotFoundError(
-            "九宫格参考图不完整，请先执行 grid-generate：\n" + "\n".join(missing)
+            "宫格参考图不完整，请先执行 grid-generate：\n" + "\n".join(missing)
         )
 
     output = Path(out_dir)
@@ -525,7 +560,7 @@ def build_grid_pack(
             sheet_id = grid.get("sheet_id") if isinstance(grid, dict) else None
             if not isinstance(sheet_id, str) or not sheet_id:
                 raise ValueError(
-                    f"已有素材缺少九宫格来源：{record.get('id', '未知素材')}"
+                    f"已有素材缺少宫格来源：{record.get('id', '未知素材')}"
                 )
             existing_sheet_by_asset[str(record.get("id"))] = sheet_id
 
@@ -605,6 +640,15 @@ def build_grid_pack(
                     "effective_prompt": effective_prompt,
                     "category_labels": sheet_category_labels,
                     "append_prompt_suffix": sheet.append_prompt_suffix,
+                    "columns": sheet.columns,
+                    "rows": sheet.rows,
+                    "content_mode": sheet.content_mode,
+                    "mode_label": sheet.mode_label,
+                    "style_preset": sheet.style_preset,
+                    "style_label": sheet.style_label,
+                    "final_size": sheet.final_size,
+                    "logical_size": sheet.logical_size_value,
+                    "reference_size": sheet.reference_size,
                     "provider": artifact.metadata.get("provider", "unknown"),
                     "adapter": artifact.metadata.get("adapter", "unknown"),
                     "endpoint": artifact.metadata.get("endpoint", ""),
@@ -616,14 +660,15 @@ def build_grid_pack(
                     "width": image_meta.get("width"),
                     "height": image_meta.get("height"),
                     "grid": {
-                        "columns": GRID_COLUMNS,
-                        "rows": GRID_ROWS,
-                        "cell_count": GRID_CELL_COUNT,
+                        "columns": sheet.columns,
+                        "rows": sheet.rows,
+                        "cell_count": sheet.cell_count,
+                        "content_mode": sheet.content_mode,
                         "item_map": [
                             {
                                 "cell_index": item.cell_index,
-                                "row": item.row,
-                                "column": item.column,
+                                "row": sheet.position(item.cell_index)[0],
+                                "column": sheet.position(item.cell_index)[1],
                                 "item_id": item.id,
                                 "name": item.name,
                                 "category": item.category,
@@ -660,10 +705,14 @@ def build_grid_pack(
                             sheet_category_labels,
                         ),
                         "archetype": item.archetype,
-                        "theme": f"grid_{sheet.final_size}",
-                        "theme_label": "Minecraft 魔法",
-                        "variant": f"grid{sheet.final_size}",
-                        "scale": 1,
+                        "theme": sheet.style_preset or sheet.content_mode,
+                        "theme_label": (
+                            sheet.style_label
+                            if sheet.style_preset
+                            else sheet.mode_label
+                        ),
+                        "variant": f"{sheet.content_mode}_grid{sheet.final_size}",
+                        "scale": sheet.pixel_scale,
                         "logical_width": processed.logical_width,
                         "logical_height": processed.logical_height,
                         "width": info["width"],
@@ -674,13 +723,13 @@ def build_grid_pack(
                         "sparkles": 0,
                         "file": relative_path.as_posix(),
                         "sha256": _sha256_file(target),
-                        "transparent_background": True,
+                        "transparent_background": sheet.content_mode == "sprite",
                         "alpha_values": info["alpha_values"],
                         "bbox": info["bbox"],
                         "palette_count": info["palette_count"],
                         "colors": info["colors"],
                         "source": {
-                            "kind": "model-3x3-grid",
+                            "kind": "model-grid",
                             "provider": artifact.metadata.get("provider", "unknown"),
                             "adapter": artifact.metadata.get("adapter", "unknown"),
                             "model": artifact.metadata.get("model", "unknown"),
@@ -697,6 +746,10 @@ def build_grid_pack(
                         },
                         "grid": {
                             "sheet_id": sheet.id,
+                            "columns": sheet.columns,
+                            "rows": sheet.rows,
+                            "cell_count": sheet.cell_count,
+                            "content_mode": sheet.content_mode,
                             "cell_index": processed.cell_index,
                             "row": processed.cell_row,
                             "column": processed.cell_column,
@@ -706,12 +759,24 @@ def build_grid_pack(
                             "cell_height": processed.cell_box[3] - processed.cell_box[1],
                         },
                         "processing": {
-                            "method": "equal-grid-slice+alpha-clean+median-cut+outline",
+                            "method": (
+                                "equal-grid-slice+alpha-clean+median-cut+outline"
+                                if sheet.content_mode == "sprite"
+                                else "equal-grid-slice+full-cell+median-cut"
+                            ),
                             "background_mode": processed.background_mode,
+                            "content_mode": sheet.content_mode,
+                            "style_preset": sheet.style_preset,
                             "final_size": sheet.final_size,
                             "logical_size": processed.logical_width,
+                            "pixel_scale": sheet.pixel_scale,
+                            "tileable": sheet.content_mode == "tile",
                             "palette_colors_target": sheet.palette_colors,
-                            "add_outline": sheet.add_outline,
+                            "add_outline": (
+                                sheet.add_outline
+                                if sheet.content_mode == "sprite"
+                                else False
+                            ),
                             "outline_hex": sheet.outline_hex,
                             "margin_ratio": sheet.margin_ratio,
                             "alpha_threshold": processed.alpha_threshold,
@@ -819,8 +884,24 @@ def build_grid_pack(
             if isinstance(candidate, int):
                 final_sizes_set.add(candidate)
         final_sizes = sorted(final_sizes_set)
+        logical_sizes_set: set[int] = set()
+        for record in asset_records:
+            processing = record.get("processing", {})
+            candidate = processing.get("logical_size") or record.get("logical_width")
+            if isinstance(candidate, int):
+                logical_sizes_set.add(candidate)
+        layout_counts: Counter[str] = Counter()
+        mode_counts: Counter[str] = Counter()
+        reference_sizes: set[str] = set()
+        for record in sheet_records:
+            grid = record.get("grid") if isinstance(record.get("grid"), dict) else {}
+            columns = int(grid.get("columns") or record.get("columns") or DEFAULT_COLUMNS)
+            rows = int(grid.get("rows") or record.get("rows") or DEFAULT_ROWS)
+            layout_counts[f"{columns}×{rows}"] += 1
+            mode_counts[str(record.get("content_mode") or grid.get("content_mode") or "sprite")] += 1
+            reference_sizes.add(str(record.get("reference_size") or "1K"))
         manifest: dict[str, Any] = {
-            "schema_version": 3,
+            "schema_version": 4,
             "generator": {
                 "name": "Pixel Forge",
                 "version": __version__,
@@ -832,7 +913,7 @@ def build_grid_pack(
                 "max_width": MAX_SIZE,
                 "min_height": MIN_SIZE,
                 "max_height": MAX_SIZE,
-                "note": "每张九宫格可配置 16×16 至 64×64 的正方形像素输出",
+                "note": "每张宫格可配置 16×16 至 64×64 的正方形像素输出与可整除的逻辑网格",
             },
             "source": {
                 "provider": providers[0] if len(providers) == 1 else providers,
@@ -847,12 +928,13 @@ def build_grid_pack(
                     },
                 },
                 "grid_layout": {
-                    "columns": GRID_COLUMNS,
-                    "rows": GRID_ROWS,
-                    "cells_per_reference": GRID_CELL_COUNT,
+                    "layouts": dict(sorted(layout_counts.items())),
                     "reference_calls": len(sheet_records),
                     "items": len(asset_records),
                     "final_sizes": final_sizes,
+                    "logical_sizes": sorted(logical_sizes_set),
+                    "content_modes": dict(sorted(mode_counts.items())),
+                    "reference_sizes": sorted(reference_sizes),
                 },
                 "reference_count": len(sheet_records),
                 "references": sheet_records,

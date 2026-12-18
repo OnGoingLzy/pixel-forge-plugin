@@ -1,16 +1,22 @@
-"""从项目级 JSON 清单加载自定义九宫格素材计划。"""
+"""从项目级 JSON 计划加载可变宫格像素图配置。"""
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from .catalog import validate_category_slug
 from .grid_catalog import (
-    GRID_CELL_COUNT,
+    CONTENT_MODES,
+    DEFAULT_COLUMNS,
+    DEFAULT_FINAL_SIZE,
+    DEFAULT_ROWS,
+    REFERENCE_SIZES,
     GridItemSpec,
     GridSheetSpec,
+    recommend_grid_for_count,
     validate_grid_sheets,
 )
 
@@ -41,43 +47,121 @@ def _parse_category_labels(value: Any, *, context: str) -> dict[str, str]:
     return labels
 
 
+def _int_value(value: Any, *, context: str, allow_none: bool = False) -> int | None:
+    if value is None and allow_none:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"{context} 必须是整数")
+    return value
+
+
+def _resolve_geometry(
+    raw_sheet: dict[str, Any],
+    raw_plan: dict[str, Any],
+    item_count: int,
+    *,
+    context: str,
+) -> tuple[int, int]:
+    explicit_columns = raw_sheet.get("columns", raw_plan.get("columns"))
+    explicit_rows = raw_sheet.get("rows", raw_plan.get("rows"))
+    grid_size = raw_sheet.get("grid_size", raw_plan.get("grid_size"))
+    auto_grid = raw_sheet.get("auto_grid", raw_plan.get("auto_grid", False))
+    if not isinstance(auto_grid, bool):
+        raise ValueError(f"{context}.auto_grid 必须是布尔值")
+
+    if grid_size is not None:
+        if grid_size == "auto":
+            recommended = recommend_grid_for_count(item_count)
+            cols = int(recommended["columns"])
+            rows = int(recommended["rows"])
+            if explicit_columns is not None or explicit_rows is not None:
+                raise ValueError(
+                    f"{context} 不能同时使用 grid_size='auto' 与 columns/rows"
+                )
+            return cols, rows
+        size = _int_value(grid_size, context=f"{context}.grid_size")
+        assert size is not None
+        if explicit_columns is not None and explicit_columns != size:
+            raise ValueError(f"{context}.columns 与 grid_size 冲突")
+        if explicit_rows is not None and explicit_rows != size:
+            raise ValueError(f"{context}.rows 与 grid_size 冲突")
+        return size, size
+
+    if explicit_columns is None and explicit_rows is None:
+        if auto_grid:
+            recommended = recommend_grid_for_count(item_count)
+            return int(recommended["columns"]), int(recommended["rows"])
+        return DEFAULT_COLUMNS, DEFAULT_ROWS
+
+    if explicit_columns is not None:
+        cols = _int_value(explicit_columns, context=f"{context}.columns")
+        assert cols is not None
+    if explicit_rows is not None:
+        rows = _int_value(explicit_rows, context=f"{context}.rows")
+        assert rows is not None
+    if explicit_columns is None:
+        cols = rows
+    if explicit_rows is None:
+        rows = cols
+    return cols, rows
+
+
 def load_grid_plan(path: str | Path) -> tuple[GridSheetSpec, ...]:
-    """读取并校验项目级九宫格 JSON 计划。"""
+    """读取并校验项目级宫格计划，兼容 1.3 的 schema_version=1。"""
 
     plan_path = Path(path)
     try:
         raw = json.loads(plan_path.read_text(encoding="utf-8"))
     except OSError as exc:
-        raise ValueError(f"无法读取九宫格计划：{plan_path}：{exc}") from exc
+        raise ValueError(f"无法读取宫格计划：{plan_path}：{exc}") from exc
     except json.JSONDecodeError as exc:
-        raise ValueError(f"九宫格计划不是合法 JSON：{plan_path}：{exc}") from exc
+        raise ValueError(f"宫格计划不是合法 JSON：{plan_path}：{exc}") from exc
     if not isinstance(raw, dict):
-        raise ValueError("九宫格计划顶层必须是 JSON 对象")
+        raise ValueError("宫格计划顶层必须是 JSON 对象")
     if raw.get("schema_version") != PLAN_SCHEMA_VERSION:
         raise ValueError(
-            f"九宫格计划 schema_version 必须为 {PLAN_SCHEMA_VERSION}"
+            f"宫格计划 schema_version 必须为 {PLAN_SCHEMA_VERSION}"
         )
     raw_sheets = raw.get("sheets")
     if not isinstance(raw_sheets, list) or not raw_sheets:
-        raise ValueError("九宫格计划必须包含非空 sheets 数组")
+        raise ValueError("宫格计划必须包含非空 sheets 数组")
+
     plan_category_labels = _parse_category_labels(
         raw.get("category_labels"),
         context="category_labels",
     )
+    plan_default_size = _int_value(
+        raw.get("final_size", DEFAULT_FINAL_SIZE),
+        context="final_size",
+    )
+    assert plan_default_size is not None
+    plan_logical_size = _int_value(
+        raw.get("logical_size"),
+        context="logical_size",
+        allow_none=True,
+    )
+    plan_content_mode = raw.get("content_mode", "sprite")
+    if plan_content_mode not in CONTENT_MODES:
+        raise ValueError(
+            f"顶层 content_mode 必须为：{', '.join(CONTENT_MODES)}"
+        )
+    plan_style_preset = raw.get("style_preset", "")
+    if not isinstance(plan_style_preset, str):
+        raise ValueError("顶层 style_preset 必须是字符串")
+    plan_reference_size = raw.get("reference_size", "1K")
+    if plan_reference_size not in REFERENCE_SIZES:
+        raise ValueError(
+            f"顶层 reference_size 必须为：{', '.join(REFERENCE_SIZES)}"
+        )
 
     sheets: list[GridSheetSpec] = []
-    plan_default_size = raw.get("final_size", 16)
-    if not isinstance(plan_default_size, int) or isinstance(plan_default_size, bool):
-        raise ValueError("九宫格计划 final_size 必须是整数")
     for sheet_index, raw_sheet in enumerate(raw_sheets):
         context = f"sheets[{sheet_index}]"
         if not isinstance(raw_sheet, dict):
             raise ValueError(f"{context} 必须是对象")
         raw_items = raw_sheet.get("items")
-        if not isinstance(raw_items, list) or not 1 <= len(raw_items) <= GRID_CELL_COUNT:
-            raise ValueError(
-                f"{context}.items 必须包含 1..{GRID_CELL_COUNT} 个物品"
-            )
+        if not isinstance(raw_items, list) or not raw_items:
+            raise ValueError(f"{context}.items 必须包含至少 1 个条目")
         items: list[GridItemSpec] = []
         for item_index, raw_item in enumerate(raw_items):
             item_context = f"{context}.items[{item_index}]"
@@ -112,15 +196,48 @@ def load_grid_plan(path: str | Path) -> tuple[GridSheetSpec, ...]:
                         "archetype",
                         context=item_context,
                     ),
-                    subject=raw_item.get("subject") or name,
+                    subject=str(raw_item.get("subject") or name).strip(),
                     tags=tuple(tag.strip() for tag in tags),
                     cell_index=cell_index,
                 )
             )
-        palette_colors = raw_sheet.get("palette_colors", 12)
-        margin_ratio = raw_sheet.get("margin_ratio", 0.10)
-        add_outline = raw_sheet.get("add_outline", True)
+
+        columns, rows = _resolve_geometry(
+            raw_sheet,
+            raw,
+            len(items),
+            context=context,
+        )
+        if len(items) > columns * rows:
+            raise ValueError(
+                f"{context}.items 数量 {len(items)} 超过 {columns}×{rows} 容量"
+            )
+
+        palette_colors = raw_sheet.get(
+            "palette_colors",
+            raw.get("palette_colors", 12),
+        )
+        margin_ratio = raw_sheet.get(
+            "margin_ratio",
+            raw.get("margin_ratio", 0.10),
+        )
+        add_outline = raw_sheet.get(
+            "add_outline",
+            raw.get("add_outline", True),
+        )
         final_size = raw_sheet.get("final_size", plan_default_size)
+        logical_size = raw_sheet.get("logical_size", plan_logical_size)
+        content_mode = raw_sheet.get("content_mode", plan_content_mode)
+        style_preset = raw_sheet.get("style_preset", plan_style_preset)
+        reference_size = raw_sheet.get("reference_size", plan_reference_size)
+        outline_hex = raw_sheet.get(
+            "outline_hex",
+            raw.get("outline_hex", "#171622"),
+        )
+        append_prompt_suffix = raw_sheet.get(
+            "append_prompt_suffix",
+            raw.get("append_prompt_suffix", True),
+        )
         sheet_category_labels = _parse_category_labels(
             raw_sheet.get("category_labels"),
             context=f"{context}.category_labels",
@@ -129,19 +246,33 @@ def load_grid_plan(path: str | Path) -> tuple[GridSheetSpec, ...]:
             **plan_category_labels,
             **sheet_category_labels,
         }
-        append_prompt_suffix = raw_sheet.get("append_prompt_suffix", True)
         if not isinstance(palette_colors, int) or isinstance(palette_colors, bool):
             raise ValueError(f"{context}.palette_colors 必须是整数")
         if not isinstance(margin_ratio, (int, float)) or isinstance(
-            margin_ratio, bool
+            margin_ratio,
+            bool,
         ):
             raise ValueError(f"{context}.margin_ratio 必须是数字")
         if not isinstance(add_outline, bool):
             raise ValueError(f"{context}.add_outline 必须是布尔值")
-        if not isinstance(final_size, int) or isinstance(final_size, bool):
-            raise ValueError(f"{context}.final_size 必须是整数")
+        final_size = _int_value(final_size, context=f"{context}.final_size")
+        assert final_size is not None
+        logical_size = _int_value(
+            logical_size,
+            context=f"{context}.logical_size",
+            allow_none=True,
+        )
         if not isinstance(append_prompt_suffix, bool):
             raise ValueError(f"{context}.append_prompt_suffix 必须是布尔值")
+        if not isinstance(style_preset, str):
+            raise ValueError(f"{context}.style_preset 必须是字符串")
+        if not isinstance(reference_size, str):
+            raise ValueError(f"{context}.reference_size 必须是字符串")
+        if not isinstance(outline_hex, str) or not re.fullmatch(
+            r"#[0-9a-fA-F]{6}",
+            outline_hex.strip(),
+        ):
+            raise ValueError(f"{context}.outline_hex 必须是 #RRGGBB 颜色")
         sheets.append(
             GridSheetSpec(
                 id=_require_string(raw_sheet, "id", context=context),
@@ -158,15 +289,17 @@ def load_grid_plan(path: str | Path) -> tuple[GridSheetSpec, ...]:
                 ),
                 prompt=_require_string(raw_sheet, "prompt", context=context),
                 items=tuple(items),
-                outline_hex=_require_string(
-                    raw_sheet,
-                    "outline_hex",
-                    context=context,
-                ),
+                columns=columns,
+                rows=rows,
+                content_mode=str(content_mode),
+                outline_hex=outline_hex.strip(),
                 palette_colors=palette_colors,
                 margin_ratio=float(margin_ratio),
                 add_outline=add_outline,
                 final_size=final_size,
+                logical_size=logical_size,
+                reference_size=reference_size,
+                style_preset=style_preset.strip(),
                 category_labels=tuple(merged_category_labels.items()),
                 append_prompt_suffix=append_prompt_suffix,
             )

@@ -17,6 +17,7 @@
       "margin_ratio": 0.1,
       "add_outline": true,
       "final_size": 64,
+      "style_preset": "minecraft",
       "append_prompt_suffix": true,
       "items": [
         {

@@ -560,7 +560,7 @@ CATALOG_TEMPLATE = r"""<!doctype html>
         </div>
       </div>
       <div class="mast-stats" aria-label="素材包摘要">
-        <div><strong id="stat-total">0</strong>透明 PNG</div>
+        <div><strong id="stat-total">0</strong>PNG 素材</div>
         <div><strong>16–64 px</strong>宽高范围</div>
         <div><strong id="stat-categories">0</strong><span id="stat-category-labels">分类统计</span></div>
       </div>

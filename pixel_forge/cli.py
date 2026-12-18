@@ -12,7 +12,14 @@ from .ai_catalog import validate_ai_catalog
 from .ai_pipeline import build_ai_pack, generate_references
 from .ark_client import ArkAPIError
 from .generator import build_pack, manifest_summary, verify_pack
-from .grid_catalog import GRID_SHEETS, validate_grid_catalog
+from .grid_catalog import (
+    GRID_SHEETS,
+    effective_grid_prompt,
+    grid_quality_warnings,
+    recommend_grid_for_count,
+    validate_grid_catalog,
+)
+from .grid_layout import analyze_layout, render_layout_report
 from .grid_pipeline import (
     build_grid_pack,
     generate_grid_references,
@@ -30,7 +37,7 @@ from .model_config import (
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pixel-forge",
-        description="生成 Seedream 九宫格参考图，并处理为 16×16 至 64×64 透明像素素材包。",
+        description="生成可变宫格像素图参考，并处理为 16×16 至 64×64 PNG 素材库。",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -133,22 +140,22 @@ def _build_parser() -> argparse.ArgumentParser:
 
     grid_generate = subparsers.add_parser(
         "grid-generate",
-        help="一次调用生成一张 3×3 九宫格参考图",
+        help="为每张缺失的宫格计划发一次模型请求",
     )
     grid_generate.add_argument(
         "--refs-dir",
         default="references/seedream-grid",
-        help="九宫格参考图目录（默认：references/seedream-grid）",
+        help="宫格参考图目录（默认：references/seedream-grid）",
     )
     grid_generate.add_argument(
         "--only",
         default="",
-        help="仅处理逗号分隔的九宫格 ID，例如 weapons_grid,equipment_grid",
+        help="仅处理逗号分隔的宫格 ID",
     )
     grid_generate.add_argument(
         "--plan",
         default="",
-        help="项目级九宫格 JSON 计划；省略时使用内置 Minecraft 魔法目录",
+        help="项目级宫格 JSON 计划；省略时使用内置示例目录",
     )
     grid_generate.add_argument(
         "--workers",
@@ -159,7 +166,7 @@ def _build_parser() -> argparse.ArgumentParser:
     grid_generate.add_argument(
         "--refresh",
         action="store_true",
-        help="重新生成已有九宫格，会产生新的接口费用",
+        help="重新生成已有宫格参考图，会产生新的接口费用",
     )
     grid_generate.add_argument(
         "--provider",
@@ -174,12 +181,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     grid_process = subparsers.add_parser(
         "grid-process",
-        help="把已有 3×3 九宫格增量更新到项目级统一素材库",
+        help="把本地宫格参考图增量处理到项目级统一素材库",
     )
     grid_process.add_argument(
         "--refs-dir",
         default="references/seedream-grid",
-        help="九宫格参考图目录（默认：references/seedream-grid）",
+        help="宫格参考图目录（默认：references/seedream-grid）",
     )
     grid_process.add_argument(
         "--out",
@@ -189,12 +196,12 @@ def _build_parser() -> argparse.ArgumentParser:
     grid_process.add_argument(
         "--plan",
         default="",
-        help="项目级九宫格 JSON 计划；省略时使用内置目录",
+        help="项目级宫格 JSON 计划；省略时使用内置目录",
     )
     grid_process.add_argument(
         "--force",
         action="store_true",
-        help="兼容旧命令：重建当前计划涉及的九宫格，但保留库内其他素材",
+        help="兼容旧命令：重建当前计划涉及的宫格，但保留库内其他素材",
     )
     grid_process.add_argument(
         "--reset",
@@ -204,12 +211,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     grid_build = subparsers.add_parser(
         "grid-build",
-        help="生成缺失九宫格并增量更新项目级统一素材库",
+        help="生成缺失宫格参考图并增量更新项目级统一素材库",
     )
     grid_build.add_argument(
         "--refs-dir",
         default="references/seedream-grid",
-        help="九宫格参考图目录（默认：references/seedream-grid）",
+        help="宫格参考图目录（默认：references/seedream-grid）",
     )
     grid_build.add_argument(
         "--out",
@@ -219,7 +226,7 @@ def _build_parser() -> argparse.ArgumentParser:
     grid_build.add_argument(
         "--plan",
         default="",
-        help="项目级九宫格 JSON 计划；省略时使用内置目录",
+        help="项目级宫格 JSON 计划；省略时使用内置目录",
     )
     grid_build.add_argument(
         "--workers",
@@ -230,12 +237,12 @@ def _build_parser() -> argparse.ArgumentParser:
     grid_build.add_argument(
         "--refresh-refs",
         action="store_true",
-        help="重新生成当前计划已有的九宫格，会产生新的接口费用",
+        help="重新生成当前计划已有的宫格参考图，会产生新的接口费用",
     )
     grid_build.add_argument(
         "--force",
         action="store_true",
-        help="兼容旧命令：重建当前计划涉及的九宫格，但保留库内其他素材",
+        help="兼容旧命令：重建当前计划涉及的宫格，但保留库内其他素材",
     )
     grid_build.add_argument(
         "--reset",
@@ -255,17 +262,17 @@ def _build_parser() -> argparse.ArgumentParser:
 
     status = subparsers.add_parser(
         "status",
-        help="离线查看九宫格计划、已有参考图、缺失调用数和输出校验状态",
+        help="离线查看宫格计划、内容模式、提示词、参考图、调用数和输出状态",
     )
     status.add_argument(
         "--plan",
         default="",
-        help="项目级九宫格 JSON 计划；省略时查看内置目录",
+        help="项目级宫格 JSON 计划；省略时查看内置目录",
     )
     status.add_argument(
         "--refs-dir",
         default="references/seedream-grid",
-        help="九宫格参考图目录（默认：references/seedream-grid）",
+        help="宫格参考图目录（默认：references/seedream-grid）",
     )
     status.add_argument(
         "--out",
@@ -281,6 +288,43 @@ def _build_parser() -> argparse.ArgumentParser:
         "--config",
         default="",
         help="显式模型配置文件",
+    )
+    status.add_argument(
+        "--show-prompts",
+        action="store_true",
+        help="显示每张宫格的最终生效提示词",
+    )
+
+    layout_check = subparsers.add_parser(
+        "layout-check",
+        help="离线检查宫格占用矩阵、错位、越界和高密度风险",
+    )
+    layout_check.add_argument("--plan", default="", help="项目级宫格 JSON 计划")
+    layout_check.add_argument(
+        "--refs-dir",
+        default="references/seedream-grid",
+        help="宫格参考图目录（默认：references/seedream-grid）",
+    )
+    layout_check.add_argument(
+        "--json",
+        action="store_true",
+        help="输出机器可读 JSON",
+    )
+
+    recommend_grid = subparsers.add_parser(
+        "recommend-grid",
+        help="按素材数量推荐宫格、参考图尺寸与 6×6 风险提示",
+    )
+    recommend_grid.add_argument(
+        "--count",
+        type=int,
+        required=True,
+        help="需要生成的素材数量",
+    )
+    recommend_grid.add_argument(
+        "--json",
+        action="store_true",
+        help="输出机器可读 JSON",
     )
 
     config_parser = subparsers.add_parser(
@@ -423,11 +467,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             OSError,
             ValueError,
         ) as exc:
-            print(f"九宫格参考图生成失败：{exc}", file=sys.stderr)
+            print(f"宫格参考图生成失败：{exc}", file=sys.stderr)
             return 1
         generated = sum(1 for item in artifacts if item.generated)
         reused = len(artifacts) - generated
-        print(f"九宫格参考图就绪：新生成 {generated} 张，复用 {reused} 张。")
+        print(f"宫格参考图就绪：新生成 {generated} 张，复用 {reused} 张。")
         print(f"保存目录：{Path(args.refs_dir).resolve()}")
         return 0
 
@@ -464,12 +508,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             OSError,
             ValueError,
         ) as exc:
-            print(f"九宫格素材包生成失败：{exc}", file=sys.stderr)
+            print(f"宫格素材库生成失败：{exc}", file=sys.stderr)
             return 1
         output = Path(args.out)
         print(
             f"已生成：{manifest_summary(manifest)}，"
-            f"九宫格参考图 {manifest['totals']['references']} 张。"
+            f"宫格参考图 {manifest['totals']['references']} 张。"
         )
         print(f"输出目录：{output.resolve()}")
         print(
@@ -477,10 +521,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             + (
                 "已按 --reset 仅保留当前计划"
                 if args.reset
-                else "统一素材库（本次计划已增量更新，其他九宫格素材保留）"
+                else "统一素材库（本次计划已增量更新，其他宫格素材保留）"
             )
         )
-        print(f"九宫格参考总览：{(output / 'references' / 'contact-sheet.png').resolve()}")
+        print(f"宫格参考总览：{(output / 'references' / 'contact-sheet.png').resolve()}")
         print(f"成品总览图：{(output / 'contact-sheet.png').resolve()}")
         print(f"离线浏览器：{(output / 'catalog.html').resolve()}")
         return 0
@@ -491,28 +535,35 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not args.plan:
                 validate_grid_catalog()
         except (OSError, ValueError) as exc:
-            print(f"无法读取九宫格计划：{exc}", file=sys.stderr)
+            print(f"无法读取宫格计划：{exc}", file=sys.stderr)
             return 1
         refs_root = Path(args.refs_dir)
         missing: list[str] = []
         print(
-            f"九宫格计划：{len(sheets)} 张，共 {sum(len(sheet.items) for sheet in sheets)} 个物品。"
-        )
-        print(
-            "目标尺寸："
-            + ", ".join(
-                f"{sheet.id}={sheet.final_size}×{sheet.final_size}"
-                for sheet in sheets
-            )
+            f"宫格计划：{len(sheets)} 张，共 {sum(len(sheet.items) for sheet in sheets)} 个素材条目。"
         )
         for sheet in sheets:
             image_path = refs_root / f"{sheet.id}.png"
             metadata_path = image_path.with_suffix(".json")
             ready = image_path.is_file() and metadata_path.is_file()
             state = "已有" if ready else "缺失"
-            print(f"- [{state}] {sheet.id}：{sheet.name}（{len(sheet.items)} 个物品）")
+            logical = sheet.logical_size_value
+            scale_text = (
+                f"{logical}→{sheet.final_size}"
+                if logical != sheet.final_size
+                else str(sheet.final_size)
+            )
+            print(
+                f"- [{state}] {sheet.id}：{sheet.name}｜{sheet.layout_label}｜"
+                f"{sheet.mode_label}｜{scale_text}px｜{sheet.style_label}｜"
+                f"{len(sheet.items)}/{sheet.cell_count} 格｜参考图 {sheet.reference_size}"
+            )
             if not ready:
                 missing.append(sheet.id)
+            for warning in grid_quality_warnings(sheet):
+                print(f"  提示：{warning}")
+            if args.show_prompts:
+                print(f"  生效提示词：{effective_grid_prompt(sheet)}")
         print(f"预计新增生图调用：{len(missing)} 张。")
         try:
             model_config = load_model_config(args.config or None)
@@ -545,7 +596,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(
                     f"统一素材库校验通过：{result.asset_count} 件素材"
                     + (
-                        f"，{references} 张九宫格。"
+                        f"，{references} 张宫格参考图。"
                         if isinstance(references, int)
                         else "。"
                     )
@@ -555,6 +606,49 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print("输出目录尚未生成。")
         return 0
+
+    if args.command == "recommend-grid":
+        try:
+            recommendation = recommend_grid_for_count(args.count)
+        except ValueError as exc:
+            print(f"无法推荐宫格：{exc}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(recommendation, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"{args.count} 个素材建议使用 {recommendation['sheet_count']} 张参考图。"
+            )
+            for index, sheet in enumerate(recommendation["sheets"], start=1):
+                print(
+                    f"- 第 {index} 张：{sheet['columns']}×{sheet['rows']}，"
+                    f"放置 {sheet['item_count']} 个素材，"
+                    f"建议参考图 {sheet['recommended_reference_size']}"
+                )
+            for warning in recommendation["warnings"]:
+                print(f"提示：{warning}")
+        return 0
+
+    if args.command == "layout-check":
+        try:
+            sheets = load_grid_plan(args.plan) if args.plan else GRID_SHEETS
+            if not args.plan:
+                validate_grid_catalog()
+            reports = analyze_layout(sheets, args.refs_dir)
+        except (OSError, ValueError) as exc:
+            print(f"布局检查失败：{exc}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(
+                json.dumps(
+                    [report.as_dict() for report in reports],
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            print("\n\n".join(render_layout_report(report) for report in reports))
+        return 0 if all(report.status == "ok" for report in reports) else 1
 
     if args.command == "config":
         if args.config_command == "init":
